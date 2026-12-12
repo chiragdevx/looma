@@ -10,6 +10,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { formatIndianCurrency, formatPercentage } from '../ui/FinancialValue';
+import CalculationPopover from './CalculationPopover';
 import {
   Step1RevenueChart,
   Step2CostChart,
@@ -48,7 +49,8 @@ export default function SimpleProfitSteps({
   recordedShipping = [],
   feesUnavailable = false,
   adsUnavailable = false,
-  outcomeUnavailable = false
+  outcomeUnavailable = false,
+  calculations = null
 }) {
   const [openStep, setOpenStep] = useState(1); // One step open at a time for focus, or toggle
 
@@ -320,6 +322,7 @@ export default function SimpleProfitSteps({
                       <h4 className="text-sm sm:text-base font-bold text-[var(--text-primary)] tracking-tight">
                         {step.title}
                       </h4>
+                      <CalculationPopover calc={calculations?.[step.id]} />
                       <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${step.tagColor}`}>
                         {amountUnavailable ? 'Not Available' : step.tag}
                       </span>

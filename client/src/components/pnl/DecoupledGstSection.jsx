@@ -1,7 +1,7 @@
 import React from 'react';
 import { ShieldCheck, Info, ArrowRight, Receipt, Landmark } from 'lucide-react';
 import { formatIndianCurrency, formatPercentage } from '../ui/FinancialValue';
-import InfoTooltip from '../InfoTooltip';
+import CalculationPopover from './CalculationPopover';
 
 /**
  * DecoupledGstSection - Statutory Tax Offset & Balance Sheet Liability Engine
@@ -13,12 +13,14 @@ import InfoTooltip from '../InfoTooltip';
 export default function DecoupledGstSection({
   outputGst = 0,
   courierGst = 0,
-  marketingGst = null,
   estimatedMarketingGst = null,
-  blendedGstSlab = null
+  blendedGstSlab = null,
+  calculations = null
 }) {
-  const totalItc = courierGst == null || marketingGst == null ? null : courierGst + marketingGst;
-  const netGstPayable = outputGst == null || totalItc == null ? null : Math.max(0, outputGst - totalItc);
+  // Only verified courier GST is claimable; Meta GST has no invoice evidence and stays a cost
+  const totalItc = courierGst == null ? null : courierGst;
+  // A negative value is a credit carried forward
+  const netGstPayable = outputGst == null || totalItc == null ? null : outputGst - totalItc;
   const itcOffsetRatio = netGstPayable == null ? null : outputGst > 0 ? Math.min(100, Number(((totalItc / outputGst) * 100).toFixed(1))) : 0;
   const money = value => formatIndianCurrency(value, { fallback: 'Not Available' });
 
@@ -59,7 +61,7 @@ export default function DecoupledGstSection({
         <div className="p-4 rounded-xl bg-[var(--surface-subtle)] border border-[var(--border)] space-y-1.5">
           <div className="flex items-center justify-between text-xs font-mono">
             <span className="text-[var(--text-secondary)] font-bold">1. Output GST Collected</span>
-            <InfoTooltip metricKey="estimatedOutputGst" />
+            <CalculationPopover calc={calculations?.output} />
           </div>
           <div className="text-lg font-mono font-bold text-[var(--text-primary)] tabular-nums">
             {money(outputGst)}
@@ -73,7 +75,7 @@ export default function DecoupledGstSection({
         <div className="p-4 rounded-xl bg-[var(--surface-subtle)] border border-[var(--border)] space-y-1.5">
           <div className="flex items-center justify-between text-xs font-mono">
             <span className="text-[var(--text-secondary)] font-bold">2. Input Tax Credit (ITC)</span>
-            <InfoTooltip metricKey="totalItcRecoverable" />
+            <CalculationPopover calc={calculations?.itc} />
           </div>
           <div className="text-lg font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
             {money(totalItc)}
@@ -83,13 +85,9 @@ export default function DecoupledGstSection({
               <span>Logistics Freight ITC:</span>
               <span className="font-bold text-[var(--text-secondary)]">{money(courierGst)}</span>
             </div>
-            <div className="flex justify-between">
-              <span>Meta Ads GST ITC:</span>
-              <span className="font-bold text-[var(--text-secondary)]">{money(marketingGst)}</span>
-            </div>
             {estimatedMarketingGst != null && (
               <div className="flex justify-between gap-2">
-                <span>Estimated Meta Ads GST</span>
+                <span>Meta Ads GST (not claimed, kept as cost)</span>
                 <span className="font-bold text-[var(--text-secondary)] whitespace-nowrap">{money(estimatedMarketingGst)}</span>
               </div>
             )}
@@ -100,7 +98,7 @@ export default function DecoupledGstSection({
         <div className="p-4 rounded-xl bg-[var(--surface-subtle)] border border-[var(--border)] space-y-1.5">
           <div className="flex items-center justify-between text-xs font-mono">
             <span className="text-[var(--text-secondary)] font-bold">3. Net GST Payable</span>
-            <InfoTooltip metricKey="netStatutoryGstPayable" />
+            <CalculationPopover calc={calculations?.net} />
           </div>
           <div className="text-lg font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
             {money(netGstPayable)}

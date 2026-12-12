@@ -21,6 +21,7 @@ import SimpleProfitBar from '../pnl/SimpleProfitBar';
 import SimpleProfitSteps from '../pnl/SimpleProfitSteps';
 import SimpleProductScoreboard from '../pnl/SimpleProductScoreboard';
 import DecoupledGstSection from '../pnl/DecoupledGstSection';
+import { buildPnlCalculations } from '../pnl/pnlCalculations';
 
 const lorrigoInvoiceCategories = [
   ['forwardFreight', 'forward shipping'],
@@ -285,6 +286,18 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
   const salesForMargin = isProjected ? deliveredRevenue : placedGmv;
   const margin = netProfit != null && salesForMargin > 0 ? Number(((netProfit / salesForMargin) * 100).toFixed(1)) : null;
 
+  const gstCourierCredit = shippingUnavailable || (!isProjected && pnlData?.liveActuals?.freightMetadata?.taxEvidenceIncomplete)
+    ? null : hasLorrigo && isProjected ? activePortfolio.expectedFreightMetadata?.courierGst ?? null
+    : activePortfolio.courierGst ?? activePortfolio.expectedFreightMetadata?.courierGst ?? 0;
+  const calculations = buildPnlCalculations({
+    portfolio: activePortfolio,
+    assumptions,
+    isProjected,
+    includeFixedExpenses,
+    totalCosts: profitTotalsUnavailable ? null : totalCosts,
+    courierGst: gstCourierCredit
+  });
+
   const deliveryRate = isProjected 
     ? (assumptions.blendedDeliveryRate ?? activePortfolio.portfolioProjectedDeliveryRate ?? activePortfolio.blendedDeliveryRate ?? pnlData?.kpiStrip?.deliveryRate?.value ?? null)
     : (activePortfolio.actualClosedDeliveryRate ?? pnlData?.kpiStrip?.deliveryRate?.value ?? null);
@@ -500,6 +513,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         includeFixedExpenses={includeFixedExpenses}
         isProjected={isProjected}
         isLoading={isLoading}
+        calculations={calculations}
       />
 
       {/* 3. ACTUAL COST & PROFIT BREAKDOWN (Dynamic Pie Chart with Percentage/Value Toggle) */}
@@ -519,6 +533,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         includeFixedExpenses={includeFixedExpenses}
         profit={profitTotalsUnavailable ? null : netProfit}
         isProjected={isProjected}
+        calculations={calculations}
       />
 
       {/* 4. THE 5 SIMPLE STEPS TO YOUR PROFIT (With Interactive In-Card Charts) */}
@@ -541,6 +556,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         overheadsByCategory={overheadsByCategory}
         overheadsBreakdown={overheadsBreakdown}
         includeFixedExpenses={includeFixedExpenses}
+        calculations={calculations.steps}
       />
 
       {/* 5. PRODUCT PROFIT SCOREBOARD (Which Products Make vs Lose Money) */}
@@ -564,9 +580,8 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
       {/* 6. STATUTORY TAX (GST) NOTE (Isolated at Bottom) */}
       <DecoupledGstSection
         outputGst={deliveredRevenueUnavailable || unverifiedOutcomeLines > 0 ? null : salesGst}
-        courierGst={shippingUnavailable || (!isProjected && pnlData?.liveActuals?.freightMetadata?.taxEvidenceIncomplete)
-          ? null : hasLorrigo && isProjected ? activePortfolio.expectedFreightMetadata?.courierGst ?? null
-          : activePortfolio.courierGst ?? activePortfolio.expectedFreightMetadata?.courierGst ?? 0}
+        courierGst={gstCourierCredit}
+        calculations={calculations.gst}
         estimatedMarketingGst={isProjected && !adsUnavailable ? activePortfolio.metaGst ?? null : null}
         blendedGstSlab={activePortfolio.blendedGstSlab}
       />

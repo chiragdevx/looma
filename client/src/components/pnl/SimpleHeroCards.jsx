@@ -1,7 +1,7 @@
 import React from 'react';
 import { TrendingUp, CreditCard, CheckCircle2, ArrowUpRight, ArrowDownRight, Package, Truck, Building2 } from 'lucide-react';
 import { formatIndianCurrency, formatPercentage } from '../ui/FinancialValue';
-import InfoTooltip from '../InfoTooltip';
+import CalculationPopover from './CalculationPopover';
 
 /**
  * SimpleHeroCards - The 3 Golden Numbers of Your Business
@@ -43,7 +43,8 @@ export default function SimpleHeroCards({
   overheadsBreakdown = [],
   includeFixedExpenses = true,
   isProjected = true,
-  isLoading = false
+  isLoading = false,
+  calculations = null
 }) {
   const profitUnavailable = netProfit == null;
   const isProfitable = netProfit >= 0;
@@ -86,7 +87,7 @@ export default function SimpleHeroCards({
                   ? (effectiveRealizationPct ? `${effectiveRealizationPct}% Realization` : 'Projected')
                   : (placedGmv > 0 ? `${money(netBaseRevenue)} Net Sales` : 'Shopify Orders')}
               </span>
-              <InfoTooltip metricKey={isProjected ? "expectedRevenue" : "grossSalesActivity"} />
+              <CalculationPopover calc={calculations?.sales} />
             </div>
           </div>
 
@@ -205,7 +206,7 @@ export default function SimpleHeroCards({
               }`}>
                 {costRatio == null ? 'Not Available' : `${costRatio}% of Sales`}
               </span>
-              <InfoTooltip metricKey="operatingCosts" />
+              <CalculationPopover calc={calculations?.totalCosts} />
             </div>
           </div>
 
@@ -226,16 +227,19 @@ export default function SimpleHeroCards({
           {totalCosts == null ? (
             <dl className="space-y-1.5 pt-1 text-xs text-[var(--text-secondary)]">
               {[
-                ['Goods and packaging', goodsCostUnavailable ? null : goodsCost],
+                ['Goods and packaging', goodsCostUnavailable ? null : goodsCost, 'goods'],
                 shippingEstimate?.subtotal != null
-                  ? ['Courier estimate', shippingEstimate.subtotal]
-                  : courierExpense,
-                ['Advertising', adsUnavailable ? null : adSpend],
-                ['Payment fees', salesUnavailable ? null : fees],
-                ['GST on sales', salesGst],
-                ...(includeFixedExpenses ? [['Overheads', overheads]] : [])
-              ].map(([label, value]) => (
-                <div key={label} className="flex justify-between gap-2"><dt>{label}</dt><dd className="font-mono">{money(value)}</dd></div>
+                  ? ['Courier estimate', shippingEstimate.subtotal, null]
+                  : [...courierExpense, 'shipping'],
+                ['Advertising', adsUnavailable ? null : adSpend, 'ads'],
+                ['Payment fees', salesUnavailable ? null : fees, 'fees'],
+                ['GST on sales', salesGst, 'salesGst'],
+                ...(includeFixedExpenses ? [['Overheads', overheads, 'overheads']] : [])
+              ].map(([label, value, calcKey]) => (
+                <div key={label} className="flex justify-between items-center gap-2">
+                  <dt className="flex items-center gap-1">{label}{calcKey && <CalculationPopover calc={calculations?.[calcKey]} />}</dt>
+                  <dd className="font-mono">{money(value)}</dd>
+                </div>
               ))}
             </dl>
           ) : <div className="space-y-1.5 pt-1">
@@ -284,7 +288,7 @@ export default function SimpleHeroCards({
               }`}>
                 {margin != null ? `${margin}% ${includeFixedExpenses ? 'Margin' : 'CM3 Margin'}` : 'Net Bottom Line'}
               </span>
-              <InfoTooltip metricKey={isProjected ? "finalOperatingProfit" : "liveOperatingEbitda"} />
+              <CalculationPopover calc={calculations?.profit} />
             </div>
           </div>
 

@@ -26,6 +26,8 @@ import {
   Cell 
 } from 'recharts';
 import { formatIndianCurrency, formatPercentage } from '../ui/FinancialValue';
+import CalculationPopover from './CalculationPopover';
+import { buildProductCalculation } from './pnlCalculations';
 import { exportToExcel } from '../../utils/exportUtils';
 
 /**
@@ -810,6 +812,7 @@ export default function SimpleProductScoreboard({
 
                         {/* Your Profit */}
                         <td className="py-4 px-4 text-right tabular-nums">
+                          <div className="inline-flex items-center justify-end gap-1.5">
                           {p.isConfigRequired ? (
                             <span className="text-amber-600 dark:text-amber-400 font-bold">—</span>
                           ) : p.profit == null ? (
@@ -819,6 +822,11 @@ export default function SimpleProductScoreboard({
                               {isProfitable ? '+' : ''}{formatIndianCurrency(p.profit)}
                             </span>
                           )}
+                          <CalculationPopover
+                            calc={buildProductCalculation(p, { isProjected, includeFixedExpenses })}
+                            label={`Full profit breakdown for ${p.productName}`}
+                          />
+                          </div>
                         </td>
 
                         {/* Margin */}

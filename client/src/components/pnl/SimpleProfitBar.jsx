@@ -8,6 +8,7 @@ import {
   Sector
 } from 'recharts';
 import { formatIndianCurrency } from '../ui/FinancialValue';
+import CalculationPopover from './CalculationPopover';
 import { Sparkles, Percent, IndianRupee } from 'lucide-react';
 
 /**
@@ -136,6 +137,9 @@ const OVERHEAD_CATEGORY_META = {
  * Replaces synthetic ₹100 breakdown with authentic cost amounts,
  * interactive Recharts Donut Pie Chart, and dual Percentage (%) / Value (₹) toggle.
  */
+const SLICE_CALC_KEYS = { cogs: 'goods', packaging: 'goods', shipping: 'shipping', adSpend: 'ads', fees: 'fees', salesGst: 'salesGst', profit: 'profit' };
+const sliceCalcKey = slice => (slice.isOverhead ? 'overheads' : SLICE_CALC_KEYS[slice.id]);
+
 export default function SimpleProfitBar({
   revenue = 0,
   cogs = 0,
@@ -152,7 +156,8 @@ export default function SimpleProfitBar({
   overheadsBreakdown = [],
   includeFixedExpenses = true,
   profit = 0,
-  isProjected = false
+  isProjected = false,
+  calculations = null
 }) {
   // 'value' = Actual Rupee amounts prominent, 'percentage' = % share prominent
   const [displayMode, setDisplayMode] = useState('value');
@@ -580,6 +585,7 @@ export default function SimpleProfitBar({
                     <span className="text-xs font-bold truncate text-[var(--text-primary)]">
                       {slice.label}
                     </span>
+                    <CalculationPopover calc={calculations?.[sliceCalcKey(slice)]} />
                   </div>
 
                   {/* Secondary Tag (the alternate mode) */}
