@@ -48,6 +48,12 @@ export default function InviteAcceptPage({ currentUser, onLoginSuccess }) {
   const [isGoogleConfigured, setIsGoogleConfigured] = useState(false);
   const [allowDevBypass, setAllowDevBypass] = useState(false);
 
+  // Email + password join for invitees without Google
+  const [joinMode, setJoinMode] = useState('register');
+  const [fullName, setFullName] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const inviteToken = params.get('token');
@@ -100,6 +106,40 @@ export default function InviteAcceptPage({ currentUser, onLoginSuccess }) {
       }, 1500);
     } catch (err) {
       setErrorMsg(err.message || 'Failed to accept invitation.');
+    } finally {
+      setIsAccepting(false);
+    }
+  };
+
+  const handlePasswordJoin = async (event) => {
+    event.preventDefault();
+    if (!token) return;
+    setErrorMsg('');
+    if (joinMode === 'register') {
+      if (fullName.trim().length < 2) return setErrorMsg('Please enter your full name.');
+      if (password.length < 8) return setErrorMsg('Password must be at least 8 characters long.');
+      if (password !== confirmPassword) return setErrorMsg('Passwords do not match.');
+    } else if (!password) {
+      return setErrorMsg('Please enter your password.');
+    }
+    setIsAccepting(true);
+    try {
+      const res = await api.joinInvitation({ token, mode: joinMode, name: fullName.trim(), password });
+      if (onLoginSuccess) onLoginSuccess(res.user);
+      setAcceptSuccess(true);
+      setTimeout(() => {
+        window.location.href = '/overview';
+      }, 1500);
+    } catch (err) {
+      if (err.status === 409 && joinMode === 'register') {
+        setJoinMode('login');
+        setPassword('');
+        setConfirmPassword('');
+      } else if (err.status === 404 && joinMode === 'login') {
+        setJoinMode('register');
+        setPassword('');
+      }
+      setErrorMsg(err.message || 'Could not join the workspace.');
     } finally {
       setIsAccepting(false);
     }
@@ -270,9 +310,84 @@ export default function InviteAcceptPage({ currentUser, onLoginSuccess }) {
             ) : (
               /* If User is NOT authenticated, provide sign-in options */
               <div className="space-y-4">
-                <div className="text-xs text-center text-[var(--text-muted)]">
-                  Sign in with Google using <span className="font-mono font-bold text-[var(--text-primary)]">{invitation.email}</span> to accept this invitation:
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--surface-subtle)] border border-[var(--border)]" role="tablist">
+                  {[['register', 'Set a password'], ['login', 'I have an account']].map(([value, text]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="tab"
+                      aria-selected={joinMode === value}
+                      onClick={() => { setJoinMode(value); setErrorMsg(''); setPassword(''); setConfirmPassword(''); }}
+                      className={`px-3 py-2 rounded-lg text-xs font-bold active:scale-[0.98] transition-all duration-100 ${joinMode === value ? 'bg-[var(--surface)] text-[var(--text-primary)] shadow-xs' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`}
+                    >
+                      {text}
+                    </button>
+                  ))}
                 </div>
+
+                <form onSubmit={handlePasswordJoin} className="space-y-3">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-[var(--text-secondary)]">Email</span>
+                    <input
+                      type="email"
+                      value={invitation.email}
+                      readOnly
+                      autoComplete="username"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-sm font-mono text-[var(--text-secondary)]"
+                    />
+                  </label>
+                  {joinMode === 'register' && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-bold text-[var(--text-secondary)]">Full name</span>
+                      <input
+                        type="text"
+                        value={fullName}
+                        onChange={e => setFullName(e.target.value)}
+                        autoComplete="name"
+                        required
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]"
+                      />
+                    </label>
+                  )}
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-[var(--text-secondary)]">{joinMode === 'register' ? 'Create password (min. 8 characters)' : 'Password'}</span>
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={e => setPassword(e.target.value)}
+                      autoComplete={joinMode === 'register' ? 'new-password' : 'current-password'}
+                      required
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]"
+                    />
+                  </label>
+                  {joinMode === 'register' && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-bold text-[var(--text-secondary)]">Confirm password</span>
+                      <input
+                        type="password"
+                        value={confirmPassword}
+                        onChange={e => setConfirmPassword(e.target.value)}
+                        autoComplete="new-password"
+                        required
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]"
+                      />
+                    </label>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={isAccepting}
+                    className="w-full flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-[var(--brand-primary)] text-white font-bold text-xs hover:brightness-105 active:scale-[0.98] transition-all duration-100 shadow-md disabled:opacity-50"
+                  >
+                    {isAccepting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
+                    <span>{isAccepting ? 'Joining Workspace...' : joinMode === 'register' ? `Create account & join as ${roleConfig.label}` : `Sign in & join as ${roleConfig.label}`}</span>
+                  </button>
+                </form>
+
+                {isGoogleConfigured && googleClientId && (
+                  <div className="text-xs text-center text-[var(--text-muted)] pt-2 border-t border-[var(--border)]">
+                    Or sign in with Google using <span className="font-mono font-bold text-[var(--text-primary)]">{invitation.email}</span>:
+                  </div>
+                )}
 
                 {isGoogleConfigured && googleClientId ? (
                   <div className="flex justify-center pt-1">

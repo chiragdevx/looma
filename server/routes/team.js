@@ -9,7 +9,8 @@ import {
   updateMemberRole,
   removeTeamMember,
   verifyInviteToken,
-  acceptTeamInvitation
+  acceptTeamInvitation,
+  addTeamMemberManually
 } from '../services/teamService.js';
 
 const router = express.Router();
@@ -118,6 +119,21 @@ router.delete('/invitations/:id', requireAuth, requireTenantAdmin, async (req, r
     res.json({ success: true, data: result });
   } catch (err) {
     console.error('Error revoking team invitation:', err.message);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/team/members
+ * Adds a member directly with email + password (Admin only)
+ */
+router.post('/members', requireAuth, requireTenantAdmin, async (req, res) => {
+  try {
+    const { name, email, password, role } = req.body || {};
+    const result = await addTeamMemberManually({ tenantId: req.tenantId, name, email, password, role });
+    res.status(result.created ? 201 : 200).json({ success: true, data: result });
+  } catch (err) {
+    console.error('Error adding team member:', err.message);
     res.status(400).json({ success: false, error: err.message });
   }
 });

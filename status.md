@@ -60,6 +60,8 @@
 
 ## Recently Completed Milestones
 
+1. **2026-12-12** — Team access: invitation links now let logged-out invitees set a password (or sign in to an existing account) and join via `POST /api/auth/invite-join` (token-verified). Admins can add users manually (`POST /api/team/members`, email + temporary password + role); new accounts must change the password at first sign-in (`users.must_change_password`, `POST /api/auth/change-password`), existing accounts are only added to the workspace. Covered by `server/test/teamManualAndInviteJoin.test.js`.
+
 1. **2026-12-12** — P&L calculation popovers: click (i) on the hero cards, every cost line, the 5 profit steps, each cost-breakdown card, each product's profit and the GST section to see the formula with live figures, data source, status and links for missing inputs (`CalculationPopover.jsx`, `pnlCalculations.js`). Rows reconcile to the server results; the GST section now treats only verified courier GST as ITC.
 
 1. **2026-12-12** — Personal production deployment: Vercel Hobby project `looma` (region `sin1`) at https://looma-kappa-two.vercel.app backed by Neon project `looma` (Singapore, PostgreSQL 17) seeded from local `looma_dev`. Signup restricted to the owner email; dev auth bypass off; secrets live only in Vercel environment variables. Deploys run from the Vercel CLI (`vercel deploy --prod`) because the Vercel GitHub app is not installed.

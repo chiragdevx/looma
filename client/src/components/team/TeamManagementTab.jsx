@@ -15,7 +15,9 @@ import {
   AlertCircle,
   X,
   ExternalLink,
-  ChevronDown
+  ChevronDown,
+  KeyRound,
+  Wand2
 } from 'lucide-react';
 import { api } from '../../utils/api';
 import SectionCard from '../ui/SectionCard';
@@ -84,6 +86,12 @@ export default function TeamManagementTab({ currentUser, showToast }) {
   const [isInviting, setIsInviting] = useState(false);
   const [createdInvite, setCreatedInvite] = useState(null);
 
+  // Add user manually (email + temporary password)
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [addForm, setAddForm] = useState({ name: '', email: '', password: '', role: 'manager' });
+  const [isAdding, setIsAdding] = useState(false);
+  const [addedUser, setAddedUser] = useState(null);
+
   // Copied link animation state
   const [copiedToken, setCopiedToken] = useState(null);
 
@@ -137,6 +145,34 @@ export default function TeamManagementTab({ currentUser, showToast }) {
       if (showToast) showToast(err.message || 'Failed to create invitation', 'error');
     } finally {
       setIsInviting(false);
+    }
+  };
+
+  const generateTemporaryPassword = () => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+    const bytes = crypto.getRandomValues(new Uint32Array(14));
+    const password = Array.from(bytes, value => alphabet[value % alphabet.length]).join('');
+    setAddForm(form => ({ ...form, password }));
+  };
+
+  const handleAddMember = async (e) => {
+    e.preventDefault();
+    setIsAdding(true);
+    try {
+      const res = await api.addTeamMember({
+        name: addForm.name.trim(),
+        email: addForm.email.trim(),
+        password: addForm.password,
+        role: addForm.role
+      });
+      const result = res?.data || res;
+      setAddedUser({ ...result, password: result.created ? addForm.password : null });
+      if (showToast) showToast(result.created ? `Created account for ${result.email}` : `Added existing account ${result.email} to the workspace`);
+      await loadTeamData();
+    } catch (err) {
+      if (showToast) showToast(err.message || 'Failed to add user', 'error');
+    } finally {
+      setIsAdding(false);
     }
   };
 
@@ -212,6 +248,20 @@ export default function TeamManagementTab({ currentUser, showToast }) {
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
+
+          {isAdmin && (
+            <button
+              onClick={() => {
+                setAddedUser(null);
+                setAddForm({ name: '', email: '', password: '', role: 'manager' });
+                setIsAddModalOpen(true);
+              }}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] text-xs font-bold hover:bg-[var(--hover)] active:scale-[0.97] transition-all"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Add User Manually</span>
+            </button>
+          )}
 
           {isAdmin && (
             <button
@@ -497,7 +547,7 @@ export default function TeamManagementTab({ currentUser, showToast }) {
                   <div>
                     <div className="font-bold">Invitation Created Successfully!</div>
                     <div className="mt-1 text-[11px] opacity-90">
-                      Share the link below with <span className="font-mono font-bold">{createdInvite.email}</span>. When they click and log in, they will automatically join as <span className="font-bold uppercase">{createdInvite.role}</span>.
+                      Share the link below with <span className="font-mono font-bold">{createdInvite.email}</span>. They open it, set a password (or sign in, or use Google), and join as <span className="font-bold uppercase">{createdInvite.role}</span>.
                     </div>
                   </div>
                 </div>
@@ -614,6 +664,166 @@ export default function TeamManagementTab({ currentUser, showToast }) {
                   >
                     {isInviting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
                     <span>{isInviting ? 'Generating...' : 'Create Invite Link'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Add User Manually Modal */}
+      {isAddModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-[var(--surface)] border border-[var(--border)] w-full max-w-xl rounded-2xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150" role="dialog" aria-label="Add user manually">
+            <div className="flex items-center justify-between p-5 border-b border-[var(--border)]">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-[var(--brand-primary-subtle)] text-[var(--brand-primary)]">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-bold text-sm text-[var(--text-primary)]">Add User Manually</h3>
+                  <p className="text-xs text-[var(--text-muted)]">Create a login with a temporary password. They must change it at first sign-in.</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsAddModalOpen(false)}
+                aria-label="Close"
+                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {addedUser ? (
+              <div className="p-6 space-y-4">
+                <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-xs flex items-start gap-3">
+                  <Check className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">{addedUser.created ? 'Account created' : 'Existing account added'}</div>
+                    <div className="mt-1 text-[11px] opacity-90">
+                      {addedUser.created
+                        ? <>Share these sign-in details with <span className="font-mono font-bold">{addedUser.email}</span>. They will be asked to set their own password at first sign-in.</>
+                        : <><span className="font-mono font-bold">{addedUser.email}</span> already had a LOOMA account. They now have <span className="font-bold uppercase">{addedUser.role}</span> access here and keep their existing password.</>}
+                    </div>
+                  </div>
+                </div>
+                {addedUser.created && (
+                  <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 text-xs">
+                    <span className="font-bold text-[var(--text-secondary)]">Email</span>
+                    <span className="font-mono text-[var(--text-primary)] break-all">{addedUser.email}</span>
+                    <span />
+                    <span className="font-bold text-[var(--text-secondary)]">Temporary password</span>
+                    <span className="font-mono text-[var(--text-primary)] break-all">{addedUser.password}</span>
+                    <button
+                      onClick={() => copyToClipboard(`Email: ${addedUser.email}\nTemporary password: ${addedUser.password}\nSign in: ${window.location.origin}`, 'added_user')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-[0.97] ${copiedToken === 'added_user' ? 'bg-emerald-600 text-white' : 'bg-[var(--brand-primary)] text-white hover:brightness-105'}`}
+                    >
+                      {copiedToken === 'added_user' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedToken === 'added_user' ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
+                <div className="pt-3 border-t border-[var(--border)] flex justify-end">
+                  <button
+                    onClick={() => setIsAddModalOpen(false)}
+                    className="px-4 py-2 rounded-xl bg-[var(--surface-subtle)] text-[var(--text-primary)] text-xs font-semibold hover:bg-[var(--hover)] transition"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleAddMember} className="p-6 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1.5">
+                    <span className="block text-xs font-bold text-[var(--text-primary)]">Full name</span>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={addForm.name}
+                      onChange={(e) => setAddForm(form => ({ ...form, name: e.target.value }))}
+                      className="w-full px-3 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-primary)]"
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="block text-xs font-bold text-[var(--text-primary)]">Email (used to sign in)</span>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="off"
+                      placeholder="teammate@company.com"
+                      value={addForm.email}
+                      onChange={(e) => setAddForm(form => ({ ...form, email: e.target.value }))}
+                      className="w-full px-3 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--brand-primary)]"
+                    />
+                  </label>
+                </div>
+                <label className="block space-y-1.5">
+                  <span className="block text-xs font-bold text-[var(--text-primary)]">Temporary password (min. 8 characters)</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={addForm.password}
+                      onChange={(e) => setAddForm(form => ({ ...form, password: e.target.value }))}
+                      className="flex-1 px-3 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-primary)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={generateTemporaryPassword}
+                      className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-[var(--border)] text-xs font-bold text-[var(--text-secondary)] hover:bg-[var(--hover)] active:scale-[0.97] transition-all"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>Generate</span>
+                    </button>
+                  </div>
+                  <span className="block text-[11px] text-[var(--text-muted)]">If this email already has an account, it is only added to the workspace and keeps its own password.</span>
+                </label>
+                <div>
+                  <span className="block text-xs font-bold text-[var(--text-primary)] mb-1.5">Role</span>
+                  <div className="grid grid-cols-3 gap-2" role="radiogroup">
+                    {ROLE_DEFINITIONS.map(role => {
+                      const Icon = role.icon;
+                      const isSelected = addForm.role === role.id;
+                      return (
+                        <button
+                          key={role.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => setAddForm(form => ({ ...form, role: role.id }))}
+                          className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold active:scale-[0.97] transition-all ${
+                            isSelected
+                              ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-subtle)]/30 ring-1 ring-[var(--brand-primary)] text-[var(--text-primary)]'
+                              : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--hover)]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{role.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="pt-3 border-t border-[var(--border)] flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsAddModalOpen(false)}
+                    className="px-4 py-2 rounded-xl border border-[var(--border)] text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--hover)] transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isAdding}
+                    className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white text-xs font-bold hover:brightness-105 active:scale-[0.97] transition-all disabled:opacity-50"
+                  >
+                    {isAdding ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+                    <span>{isAdding ? 'Adding…' : 'Add User'}</span>
                   </button>
                 </div>
               </form>

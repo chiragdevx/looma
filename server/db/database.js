@@ -80,6 +80,7 @@ function initSqliteSchema(db) {
       password_hash TEXT,
       auth_provider TEXT DEFAULT 'google',
       role TEXT DEFAULT 'admin',
+      must_change_password BOOLEAN DEFAULT FALSE,
       created_at TEXT NOT NULL,
       last_login_at TEXT NOT NULL
     );
@@ -519,6 +520,7 @@ function initSqliteSchema(db) {
   try { db.run('CREATE INDEX IF NOT EXISTS idx_shiprocket_ledger_tenant_sku ON shiprocket_ledger(tenant_id, sku, order_date)'); } catch (e) {}
   try { db.run('ALTER TABLE users ADD COLUMN password_hash TEXT'); } catch (e) {}
   try { db.run("ALTER TABLE users ADD COLUMN auth_provider TEXT DEFAULT 'google'"); } catch (e) {}
+  try { db.run('ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT FALSE'); } catch (e) {}
   try { db.run('CREATE INDEX IF NOT EXISTS idx_meta_insights_tenant_date ON meta_insights(tenant_id, date)'); } catch (e) {}
   try { db.run('CREATE INDEX IF NOT EXISTS idx_meta_insights_ad_account ON meta_insights(tenant_id, ad_account_id, date)'); } catch (e) {}
 
@@ -705,6 +707,7 @@ async function initPostgresSchema(pool) {
         password_hash TEXT,
         auth_provider VARCHAR(50) DEFAULT 'google',
         role VARCHAR(50) DEFAULT 'admin',
+        must_change_password BOOLEAN DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
@@ -1302,6 +1305,7 @@ async function initPostgresSchema(pool) {
         -- Self-serve signup & workspace metadata
         ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(50) DEFAULT 'google';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE;
         ALTER TABLE tenant_connections ADD COLUMN IF NOT EXISTS account_name VARCHAR(255);
         ALTER TABLE tenant_connections ADD COLUMN IF NOT EXISTS credentials_encrypted TEXT;
         ALTER TABLE tenant_connections ADD COLUMN IF NOT EXISTS config_json TEXT;

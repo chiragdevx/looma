@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { queryAllAsync, queryOneAsync, executeAsync } from '../db/database.js';
 import { grantUserTenantMembership } from './tenantMembershipService.js';
+import { hashPassword, MIN_PASSWORD_LENGTH } from '../utils/passwords.js';
 
 export const VALID_ROLES = ['admin', 'manager', 'basic_access'];
 
@@ -339,6 +340,55 @@ export async function removeTeamMember({ tenantId, userId, removedBy }) {
   );
 
   return { success: true, userId, tenantId };
+}
+
+/**
+ * Adds a member directly (admin action). A new account gets the admin-set password and must change it
+ * at first sign-in; an existing account is only added to the workspace and keeps its own password.
+ */
+export async function addTeamMemberManually({ tenantId, name, email, password, role = 'basic_access' }) {
+  if (!tenantId) throw new Error('Tenant workspace context is required.');
+  const cleanTenantId = String(tenantId).trim();
+  const cleanEmail = normalizeEmail(email);
+  const cleanName = String(name || '').trim();
+  const cleanRole = String(role || '').trim().toLowerCase();
+
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('A valid email address is required.');
+  }
+  if (!isValidRole(cleanRole)) {
+    throw new Error(`Invalid role "${role}". Role must be one of: ${VALID_ROLES.join(', ')}.`);
+  }
+
+  const existingUser = await queryOneAsync('SELECT id, name FROM users WHERE LOWER(email) = ?', [cleanEmail]);
+  if (existingUser) {
+    const membership = await queryOneAsync(
+      'SELECT id FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?',
+      [cleanTenantId, existingUser.id]
+    );
+    if (membership) {
+      throw new Error(`User with email "${cleanEmail}" is already an active member of this workspace.`);
+    }
+    await grantUserTenantMembership(existingUser.id, cleanTenantId, cleanRole);
+    return { userId: existingUser.id, email: cleanEmail, role: cleanRole, created: false };
+  }
+
+  if (cleanName.length < 2) {
+    throw new Error('Please enter the user\'s full name (minimum 2 characters).');
+  }
+  if (String(password || '').length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
+  }
+
+  const userId = `usr_${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  await executeAsync(
+    `INSERT INTO users (id, email, name, picture, google_id, password_hash, auth_provider, role, must_change_password, created_at, last_login_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?)`,
+    [userId, cleanEmail, cleanName, '', null, hashPassword(password), 'email', cleanRole, now, now]
+  );
+  await grantUserTenantMembership(userId, cleanTenantId, cleanRole);
+  return { userId, email: cleanEmail, role: cleanRole, created: true };
 }
 
 /**

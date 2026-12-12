@@ -11,6 +11,7 @@ const sessionEndpoints = new Set([
   '/auth/register',
   '/auth/login',
   '/auth/dev-login',
+  '/auth/invite-join',
   '/auth/logout',
   '/auth/workspaces',
   '/auth/switch-workspace'
@@ -201,6 +202,15 @@ export const api = {
     method: 'POST', 
     body: JSON.stringify(data) 
   }),
+  joinInvitation: ({ token, mode, name, password }) => fetchJson('/auth/invite-join', {
+    method: 'POST',
+    body: JSON.stringify({ token, mode, name, password })
+  }),
+  changePassword: ({ currentPassword, newPassword }) => fetchJson('/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+    noCache: true
+  }),
   getMe: () => fetchJson('/auth/me', { noCache: true }),
   getWorkspaces: () => fetchJson('/auth/workspaces', { noCache: true }),
   createWorkspace: ({ name }) => fetchJson('/auth/workspaces', {
@@ -389,6 +399,7 @@ export const api = {
   getTeamMembers: () => fetchJson('/team/members', { noCache: true }),
   getTeamInvitations: () => fetchJson('/team/invitations', { noCache: true }),
   createTeamInvitation: (data) => fetchJson('/team/invitations', { method: 'POST', body: JSON.stringify(data) }),
+  addTeamMember: (data) => fetchJson('/team/members', { method: 'POST', body: JSON.stringify(data) }),
   revokeTeamInvitation: (id) => fetchJson(`/team/invitations/${id}`, { method: 'DELETE' }),
   updateMemberRole: (userId, role) => fetchJson(`/team/members/${userId}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
   removeTeamMember: (userId) => fetchJson(`/team/members/${userId}`, { method: 'DELETE' }),

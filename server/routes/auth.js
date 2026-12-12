@@ -11,7 +11,8 @@ import {
   createWorkspaceForUser,
   grantUserTenantMembership
 } from '../services/tenantMembershipService.js';
-import { autoAcceptPendingInvitationsForUser } from '../services/teamService.js';
+import { autoAcceptPendingInvitationsForUser, verifyInviteToken, acceptTeamInvitation } from '../services/teamService.js';
+import { hashPassword, verifyPassword, MIN_PASSWORD_LENGTH } from '../utils/passwords.js';
 import { resolveCanonicalDateRange } from '../utils/dateResolver.js';
 import { getMetaCredentials, syncLiveMetaInsights, runAttributionEngine } from '../services/metaAdsService.js';
 import { backfillShopifyQuantities } from '../services/shopifyService.js';
@@ -31,21 +32,6 @@ function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(':')) return false;
-  const [salt, keyHex] = storedHash.split(':');
-  if (!salt || !keyHex) return false;
-  const keyBuf = Buffer.from(keyHex, 'hex');
-  const derivedBuf = crypto.scryptSync(String(password), salt, 64);
-  if (keyBuf.length !== derivedBuf.length) return false;
-  return crypto.timingSafeEqual(keyBuf, derivedBuf);
-}
 
 /**
  * Resolves fresh memberships/workspaces, signs a new JWT cookie, and returns normalized user payload.
@@ -88,7 +74,8 @@ async function buildAndIssueSession(res, user, preferredTenantId = null) {
       tenantRole,
       tenants: userTenants,
       activeTenantId,
-      workspaces
+      workspaces,
+      mustChangePassword: Boolean(user.must_change_password)
     },
     workspaces
   };
@@ -399,6 +386,100 @@ router.post('/login', async (req, res) => {
 });
 
 /**
+ * POST /api/auth/invite-join
+ * Public: the invitation token proves the invite. Creates the invited account with a password
+ * (mode "register") or signs in the existing account (mode "login"), then joins the workspace.
+ */
+router.post('/invite-join', async (req, res) => {
+  try {
+    const token = String(req.body?.token || '').trim();
+    const mode = req.body?.mode === 'login' ? 'login' : 'register';
+    const password = String(req.body?.password || '');
+    const name = String(req.body?.name || '').trim();
+
+    const verification = await verifyInviteToken(token);
+    if (!verification.valid) {
+      return res.status(400).json({ success: false, error: verification.reason });
+    }
+    const invitation = verification.invitation;
+    const email = normalizeEmail(invitation.email);
+    const existing = await queryOneAsync('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
+    const now = new Date().toISOString();
+    let user;
+
+    if (mode === 'login') {
+      if (!existing) {
+        return res.status(404).json({ success: false, error: 'No account exists for this email yet. Set a password to create one.' });
+      }
+      if (!existing.password_hash) {
+        return res.status(401).json({ success: false, error: 'This account uses Google Sign-In. Please continue with Google.' });
+      }
+      if (!verifyPassword(password, existing.password_hash)) {
+        return res.status(401).json({ success: false, error: 'Incorrect password.' });
+      }
+      await executeAsync('UPDATE users SET last_login_at = ? WHERE id = ?', [now, existing.id]);
+      user = existing;
+    } else {
+      if (existing) {
+        return res.status(409).json({ success: false, error: 'An account already exists for this email. Sign in with your password instead.' });
+      }
+      if (name.length < 2) {
+        return res.status(400).json({ success: false, error: 'Please enter your full name (minimum 2 characters).' });
+      }
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ success: false, error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
+      }
+      const userId = `usr_${crypto.randomUUID()}`;
+      await executeAsync(
+        `INSERT INTO users (id, email, name, picture, google_id, password_hash, auth_provider, role, created_at, last_login_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [userId, email, name, '', null, hashPassword(password), 'email', invitation.role, now, now]
+      );
+      user = { id: userId, email, name, picture: '' };
+    }
+
+    await acceptTeamInvitation({ token, userId: user.id, email });
+    const sessionData = await buildAndIssueSession(res, user, invitation.tenantId);
+    res.status(mode === 'register' ? 201 : 200).json({ success: true, data: sessionData });
+  } catch (err) {
+    console.error('Invite join error:', err);
+    res.status(500).json({ success: false, error: err.message || 'Could not join the workspace.' });
+  }
+});
+
+/**
+ * POST /api/auth/change-password
+ * Changes the signed-in user's password and clears any forced-change flag.
+ */
+router.post('/change-password', requireUserAuth, async (req, res) => {
+  try {
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({ success: false, error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
+    }
+    const user = await queryOneAsync('SELECT id, password_hash FROM users WHERE id = ?', [req.user.id]);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'Account not found.' });
+    }
+    if (user.password_hash && !verifyPassword(currentPassword, user.password_hash)) {
+      return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+    }
+    if (currentPassword && currentPassword === newPassword) {
+      return res.status(400).json({ success: false, error: 'Choose a password different from the current one.' });
+    }
+    await executeAsync(
+      'UPDATE users SET password_hash = ?, must_change_password = FALSE, auth_provider = ? WHERE id = ?',
+      [hashPassword(newPassword), 'email', user.id]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Change password error:', err);
+    res.status(500).json({ success: false, error: err.message || 'Could not change the password.' });
+  }
+});
+
+/**
  * POST /api/auth/audit-session
  * Strictly guarded session issuer for headless testing / audits.
  * Requires explicitly configured AUDIT_SECRET from environment.
@@ -563,7 +644,7 @@ router.get('/me', requireUserAuth, async (req, res) => {
   const started = performance.now();
   try {
     const user = await queryOneAsync(
-      'SELECT id, email, name, picture, role, last_login_at FROM users WHERE id = ? OR LOWER(email) = ?',
+      'SELECT id, email, name, picture, role, last_login_at, must_change_password FROM users WHERE id = ? OR LOWER(email) = ?',
       [req.user.id, normalizeEmail(req.user.email)]
     );
 
@@ -590,6 +671,7 @@ router.get('/me', requireUserAuth, async (req, res) => {
       data: {
         user: {
           ...effectiveUser,
+          mustChangePassword: Boolean(effectiveUser.must_change_password),
           role: tenantRole,
           tenantRole,
           tenants,

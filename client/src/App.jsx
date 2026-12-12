@@ -31,6 +31,7 @@ const LoginPage = lazy(() => import('./components/LoginPage'));
 const LegalPages = lazy(() => import('./components/LegalPages'));
 const WorkspaceOnboardingPage = lazy(() => import('./components/WorkspaceOnboardingPage'));
 const InviteAcceptPage = lazy(() => import('./components/team/InviteAcceptPage'));
+const ForcePasswordChange = lazy(() => import('./components/ForcePasswordChange'));
 
 // Preload likely next views during browser idle time
 function preloadNextViews() {
@@ -201,6 +202,22 @@ function IntelligenceAppContent() {
     return (
       <Suspense fallback={<div className="h-screen w-screen bg-slate-950 flex items-center justify-center text-slate-400 text-xs font-mono">Loading...</div>}>
         <LoginPage onLoginSuccess={handleLoginSuccess} />
+      </Suspense>
+    );
+  }
+
+  // Admin-created accounts must replace their temporary password before using the app
+  if (currentUser.mustChangePassword) {
+    return (
+      <Suspense fallback={<LoadingScreen />}>
+        <ForcePasswordChange
+          currentUser={currentUser}
+          onChanged={() => {
+            setCurrentUser({ ...currentUser, mustChangePassword: false });
+            showToast('Password updated.');
+          }}
+          onLogout={handleLogout}
+        />
       </Suspense>
     );
   }
