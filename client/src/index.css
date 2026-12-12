@@ -1,0 +1,548 @@
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+@import '@fontsource/inter/800.css';
+@import '@fontsource/plus-jakarta-sans/600.css';
+@import '@fontsource/plus-jakarta-sans/700.css';
+@import '@fontsource/plus-jakarta-sans/800.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Premium Executive Light Palette (Clean Slate / Warm Zinc & Luxury Emerald) */
+    --app-bg: #F8FAFC;
+    --surface: #FFFFFF;
+    --surface-raised: #FFFFFF;
+    --surface-subtle: #F1F5F9;
+    --surface-overlay: rgba(255, 255, 255, 0.85);
+
+    --text-primary: #0F172A;
+    --text-secondary: #475569;
+    --text-muted: #94A3B8;
+
+    --brand-primary: #0F766E;
+    --brand-primary-hover: #0D9488;
+    --brand-primary-subtle: #F0FDFA;
+    --brand-on-primary: #FFFFFF;
+
+    --border: #E2E8F0;
+    --border-subtle: #F1F5F9;
+    --border-strong: #CBD5E1;
+
+    --hover: #F8FAFC;
+    --selected: #F0FDFA;
+    --focus-ring: rgba(15, 118, 110, 0.25);
+
+    --positive: #059669;
+    --positive-bg: #ECFDF5;
+    --positive-border: #A7F3D0;
+
+    --warning: #D97706;
+    --warning-bg: #FFFBEB;
+    --warning-border: #FDE68A;
+
+    --negative: #E11D48;
+    --negative-bg: #FFF1F2;
+    --negative-border: #FECDD3;
+
+    --info: #0284C7;
+    --info-bg: #F0F9FF;
+    --info-border: #BAE6FD;
+
+    --card-shadow: 0 1px 3px 0 rgba(15, 23, 42, 0.04), 0 1px 2px -1px rgba(15, 23, 42, 0.03);
+    --card-shadow-hover: 0 8px 20px -4px rgba(15, 23, 42, 0.08), 0 4px 8px -2px rgba(15, 23, 42, 0.04);
+
+    /* Apple Fluid Motion Spring Curves & Constants (Emil Kowalski HIG) */
+    --ease-spring-critically-damped: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-spring-snappy: cubic-bezier(0.2, 0.9, 0.3, 1.05);
+    --ease-spring-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --spring-duration-fast: 200ms;
+    --spring-duration-normal: 350ms;
+    --spring-duration-slow: 450ms;
+  }
+
+  .dark {
+    /* True OLED Black Executive Dark Palette */
+    --app-bg: #000000;
+    --surface: #060606;
+    --surface-raised: #0A0A0A;
+    --surface-subtle: #0E0E0E;
+    --surface-overlay: rgba(0, 0, 0, 0.94);
+
+    --text-primary: #F4F4F5;
+    --text-secondary: #A1A1AA;
+    --text-muted: #71717A;
+
+    --brand-primary: #10B981;
+    --brand-primary-hover: #34D399;
+    --brand-primary-subtle: rgba(16, 185, 129, 0.12);
+    --brand-on-primary: #000000;
+
+    --border: rgba(255, 255, 255, 0.08);
+    --border-subtle: rgba(255, 255, 255, 0.05);
+    --border-strong: rgba(255, 255, 255, 0.15);
+
+    --hover: #121212;
+    --selected: rgba(16, 185, 129, 0.12);
+    --focus-ring: rgba(16, 185, 129, 0.3);
+
+    --positive: #34D399;
+    --positive-bg: rgba(6, 78, 59, 0.25);
+    --positive-border: rgba(52, 211, 153, 0.25);
+
+    --warning: #FBBF24;
+    --warning-bg: rgba(120, 53, 15, 0.25);
+    --warning-border: rgba(251, 191, 36, 0.25);
+
+    --negative: #FB7185;
+    --negative-bg: rgba(136, 19, 55, 0.25);
+    --negative-border: rgba(251, 113, 133, 0.25);
+
+    --info: #38BDF8;
+    --info-bg: rgba(3, 105, 161, 0.25);
+    --info-border: rgba(56, 189, 248, 0.25);
+
+    --card-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.8);
+    --card-shadow-hover: 0 4px 20px -2px rgba(0, 0, 0, 0.95);
+
+    /* Apple Fluid Motion Spring Curves & Constants (Emil Kowalski HIG) */
+    --ease-spring-critically-damped: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-spring-snappy: cubic-bezier(0.2, 0.9, 0.3, 1.05);
+    --ease-spring-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --spring-duration-fast: 200ms;
+    --spring-duration-normal: 350ms;
+    --spring-duration-slow: 450ms;
+  }
+
+  body {
+    background-color: var(--app-bg);
+    color: var(--text-primary);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    letter-spacing: -0.011em;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  
+  /* Tabular Numerals for Financial Alignment */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Premium SaaS Scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(100, 116, 139, 0.25);
+    border-radius: 9999px;
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.2);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 116, 139, 0.45);
+  }
+
+  /* Universal Input Defaults (Prevents native browser white backgrounds in dark mode) */
+  input, select, textarea {
+    color: var(--text-primary);
+    background-color: var(--surface-subtle);
+  }
+  input::placeholder, textarea::placeholder {
+    color: var(--text-muted);
+  }
+}
+
+@layer components {
+  /* Apple Design: Tactile Press Primitive (Instant pointer-down feedback) */
+  .btn-tactile {
+    transition: transform var(--spring-duration-fast) var(--ease-spring-critically-damped),
+                opacity var(--spring-duration-fast) ease,
+                background-color var(--spring-duration-fast) ease,
+                border-color var(--spring-duration-fast) ease,
+                box-shadow var(--spring-duration-fast) ease;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .btn-tactile:active {
+    transform: scale(0.975);
+  }
+
+  /* Apple Design: Tactile Card Primitive (Subtle lift + depth) */
+  .card-tactile {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    border-radius: 1rem;
+    box-shadow: var(--card-shadow);
+    transition: transform var(--spring-duration-normal) var(--ease-spring-critically-damped),
+                box-shadow var(--spring-duration-normal) var(--ease-spring-critically-damped),
+                border-color var(--spring-duration-normal) ease;
+  }
+  .card-tactile:hover {
+    box-shadow: var(--card-shadow-hover);
+    border-color: var(--border-strong);
+  }
+  .card-tactile:active {
+    transform: scale(0.995);
+  }
+
+  /* Translucent Glass Materials */
+  .glass-panel {
+    background: var(--surface-overlay);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+  }
+
+  /* Modal Spring Enter & Symmetric Exit */
+  .modal-spring {
+    animation: modal-enter var(--spring-duration-normal) var(--ease-spring-critically-damped) forwards;
+    transform-origin: center center;
+  }
+
+  /* Popover Spring Enter */
+  .popover-spring {
+    animation: popover-enter var(--spring-duration-fast) var(--ease-spring-critically-damped) forwards;
+  }
+
+  /* Premium SaaS Card Primitive */
+  .gp-card {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    border-radius: 1rem;
+    box-shadow: var(--card-shadow);
+    transition: box-shadow var(--spring-duration-fast) var(--ease-spring-critically-damped),
+                border-color var(--spring-duration-fast) ease,
+                transform var(--spring-duration-fast) var(--ease-spring-critically-damped);
+  }
+
+  .gp-card-hover:hover {
+    box-shadow: var(--card-shadow-hover);
+    border-color: var(--border-strong);
+  }
+  .gp-card-hover:active {
+    transform: scale(0.995);
+  }
+
+  /* Clean Input Field Primitives (SaaS & Executive Tokens) */
+  .saas-input,
+  .gp-input {
+    background-color: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    border-radius: 0.75rem;
+    padding: 0.5rem 0.875rem;
+    font-size: 0.8125rem;
+    outline: none;
+    transition: border-color var(--spring-duration-fast) ease, box-shadow var(--spring-duration-fast) ease, background-color var(--spring-duration-fast) ease;
+  }
+  .saas-input-mono {
+    background-color: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    border-radius: 0.75rem;
+    padding: 0.5rem 0.875rem;
+    font-size: 0.8125rem;
+    font-family: monospace;
+    outline: none;
+    transition: border-color var(--spring-duration-fast) ease, box-shadow var(--spring-duration-fast) ease;
+  }
+  .saas-input::placeholder,
+  .saas-input-mono::placeholder,
+  .gp-input::placeholder {
+    color: var(--text-muted);
+  }
+  .saas-input:focus,
+  .saas-input-mono:focus,
+  .gp-input:focus {
+    background-color: var(--surface);
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+
+  /* Primary Action Button */
+  .gp-button-primary {
+    background-color: var(--brand-primary);
+    color: var(--brand-on-primary);
+    font-weight: 700;
+    font-size: 0.8125rem;
+    border-radius: 0.75rem;
+    padding: 0.5rem 1rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    transition: transform var(--spring-duration-fast) var(--ease-spring-critically-damped),
+                box-shadow var(--spring-duration-fast) ease,
+                background-color var(--spring-duration-fast) ease;
+  }
+  .gp-button-primary:hover {
+    background-color: var(--brand-primary-hover);
+    box-shadow: 0 4px 12px -2px rgba(15, 118, 110, 0.25);
+    transform: translateY(-0.5px);
+  }
+  .gp-button-primary:active {
+    transform: scale(0.975);
+  }
+
+  /* Secondary Action Button */
+  .gp-button-secondary {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    font-weight: 600;
+    font-size: 0.8125rem;
+    border-radius: 0.75rem;
+    padding: 0.5rem 1rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    transition: transform var(--spring-duration-fast) var(--ease-spring-critically-damped),
+                border-color var(--spring-duration-fast) ease,
+                background-color var(--spring-duration-fast) ease;
+  }
+  .gp-button-secondary:hover {
+    background-color: var(--hover);
+    border-color: var(--border-strong);
+  }
+  .gp-button-secondary:active {
+    transform: scale(0.975);
+  }
+
+  /* Subtle Ghost Button */
+  .gp-button-ghost {
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 0.8125rem;
+    border-radius: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    transition: transform var(--spring-duration-fast) var(--ease-spring-critically-damped),
+                color var(--spring-duration-fast) ease,
+                background-color var(--spring-duration-fast) ease;
+  }
+  .gp-button-ghost:hover {
+    background-color: var(--hover);
+    color: var(--text-primary);
+  }
+  .gp-button-ghost:active {
+    transform: scale(0.975);
+  }
+
+  /* Sticky Internal Table Shell */
+  .looma-table-container {
+    overflow: auto;
+    max-height: calc(100vh - 280px);
+    position: relative;
+    border-radius: 1rem;
+    border: 1px solid var(--border);
+    background-color: var(--surface);
+  }
+
+  .looma-table-header-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background-color: var(--surface-subtle);
+    backdrop-filter: blur(8px);
+  }
+
+  .looma-table-footer-sticky {
+    position: sticky;
+    bottom: 0;
+    z-index: 15;
+    background-color: var(--surface-subtle);
+    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15);
+  }
+
+  .looma-table-footer-sticky td {
+    position: sticky;
+    bottom: 0;
+    background-color: var(--surface-subtle);
+    border-top: 2px solid var(--border);
+  }
+}
+
+@keyframes modal-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes popover-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.95) translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes loading-bar {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(0%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes number-refresh-pulse {
+  0% {
+    filter: blur(3.5px);
+    opacity: 0.52;
+    transform: scale(0.99);
+  }
+  100% {
+    filter: blur(5.5px);
+    opacity: 0.38;
+    transform: scale(0.98);
+  }
+}
+
+/* Apple HIG Fluid Number Blur on Refresh / Sync */
+.tabular-nums,
+.font-mono:not(button):not(input):not(select):not(textarea):not(button *),
+[data-metric-value],
+[data-number],
+.number-blur-target {
+  transition: filter var(--spring-duration-normal) var(--ease-spring-critically-damped),
+              opacity var(--spring-duration-normal) ease,
+              transform var(--spring-duration-normal) var(--ease-spring-critically-damped);
+  will-change: filter, opacity;
+}
+
+/* Active Refresh / Sync State */
+.is-refreshing-data .tabular-nums:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur),
+.is-refreshing-data .font-mono:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur):not(.font-sans),
+.is-refreshing-data [data-metric-value],
+.is-refreshing-data [data-number],
+.is-refreshing-data .number-blur-target,
+.is-refreshing-data td.text-right:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur),
+.is-refreshing-data .recharts-text,
+.is-refreshing-data .recharts-cartesian-axis-tick text,
+[data-refreshing="true"] .tabular-nums:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur),
+[data-refreshing="true"] .font-mono:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur):not(.font-sans),
+[data-refreshing="true"] [data-metric-value],
+[data-refreshing="true"] [data-number],
+[data-refreshing="true"] .number-blur-target,
+[data-refreshing="true"] td.text-right:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur),
+[data-refreshing="true"] .recharts-text,
+[data-refreshing="true"] .recharts-cartesian-axis-tick text,
+.number-blur-active {
+  filter: blur(4.5px);
+  opacity: 0.45;
+  transform: scale(0.985);
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Gentle breath shimmer for multi-second syncs */
+.is-syncing-data .tabular-nums:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur),
+.is-syncing-data .font-mono:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur):not(.font-sans),
+.is-syncing-data [data-metric-value],
+.is-syncing-data [data-number],
+.is-syncing-data .number-blur-target,
+[data-syncing="true"] .tabular-nums:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur),
+[data-syncing="true"] .font-mono:not(button):not(input):not(select):not(textarea):not(button *):not(.no-blur):not(.font-sans),
+[data-syncing="true"] [data-metric-value],
+[data-syncing="true"] [data-number],
+[data-syncing="true"] .number-blur-target {
+  animation: number-refresh-pulse 1.6s ease-in-out infinite alternate;
+}
+
+/* Apple HIG 250ms Critically Damped Energy Beam & Modal Transitions */
+@keyframes flow-backward {
+  0% { transform: translateX(100%); }
+  100% { transform: translateX(-100%); }
+}
+
+@keyframes flow-forward {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes pulse-leakage {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.65; transform: scale(0.96); }
+}
+
+.animate-flow-backward {
+  animation: flow-backward 3.2s linear infinite;
+}
+
+.animate-flow-forward {
+  animation: flow-forward 3.2s linear infinite;
+}
+
+.animate-pulse-leakage {
+  animation: pulse-leakage 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes shopper-float {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-4px) rotate(4deg); }
+}
+
+.animate-shopper-float {
+  animation: shopper-float 2.4s ease-in-out infinite;
+}
+
+.spring-modal-enter {
+  animation: spring-modal-in 250ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes spring-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* Native Mobile Application Feel */
+html, body {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+
+button, a, [role="button"] {
+  touch-action: manipulation;
+}
+
+/* Accessibility: Respect Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

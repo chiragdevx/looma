@@ -1,0 +1,8 @@
+.env
+.env.*
+**/.env
+**/.env.*
+.git
+.codex
+**/node_modules
+**/dist

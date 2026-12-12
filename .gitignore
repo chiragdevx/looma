@@ -1,0 +1,79 @@
+# Environment & Secrets (NEVER COMMIT)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+
+# Vercel & Deployment Artifacts
+.vercel
+.vercel_build_output
+
+# Dependencies
+node_modules/
+client/node_modules/
+
+# Production Build Outputs
+client/dist/
+dist/
+
+# Local SQLite Database & Storage
+database/*.sqlite*
+database/*.db*
+
+# Logs & Audit Dumps
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+server_audit.log
+server_audit_err.log
+production_audit_dump*.json
+audit_result*.json
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local CLI Wrappers & Binaries
+vc
+vc.cmd
+vc.ps1
+vercel
+vercel.cmd
+vercel.ps1
+
+# Temporary Verification Scripts & Scratch Files
+verify_*.js
+verify_*.mjs
+browser_verify_*.js
+audit_*.js
+check_*.js
+test_*.js
+run_*.js
+probe_*.js
+inspect_*.js
+investigate_*.js
+save_*.js
+read_*.js
+trace_*.js
+canonical_*.js
+scratch_*.js
+scratch_*.mjs
+production_verified_*.json
+*.png
+!client/public/integrations/lorrigo.png
+/*.js
+/*.mjs
+
+*.sqlite
+*.sqlite3
+server/data/
+server/database/
+.env*
+
+.vercel
+.env*

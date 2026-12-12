@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23033E32'><path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 14.5h-2v-2h2v2zm0-4h-2V7h2v5.5z'/></svg>" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#059669" />
+    <title>LOOMA by Green Pixxel | Financial Operating System for D2C</title>
+    <script id="looma-startup-recovery">
+      (function () {
+        function reloadApp() {
+          const url = new URL(window.location.href);
+          url.searchParams.set('_loomaReload', String(Date.now()));
+          window.location.replace(url.href);
+        }
+
+        window.addEventListener('error', function (event) {
+          const script = event.target;
+          if (!script?.matches?.('script[type="module"][src]')) return;
+          if (new URL(script.src).origin !== window.location.origin) return;
+
+          function recover() {
+            if (document.getElementById('root')?.firstElementChild) return;
+            if (!new URL(window.location.href).searchParams.has('_loomaReload')) {
+              reloadApp();
+              return;
+            }
+            const fallback = document.getElementById('looma-startup-error');
+            fallback.hidden = false;
+            fallback.querySelector('button').onclick = reloadApp;
+          }
+
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', recover, { once: true });
+          else recover();
+        }, true);
+      })();
+    </script>
+    <script>
+      (function() {
+        try {
+          var t = localStorage.getItem('looma_theme');
+          var isDark = false;
+          if (t === 'dark') {
+            isDark = true;
+          } else if (t === 'light') {
+            isDark = false;
+          } else {
+            isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          }
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+          var accents = {
+            emerald: ['#059669', '#047857', 'rgba(5, 150, 105, 0.12)'],
+            blue: ['#2563EB', '#1D4ED8', 'rgba(37, 99, 235, 0.12)'],
+            indigo: ['#4F46E5', '#4338CA', 'rgba(79, 70, 229, 0.12)'],
+            amber: ['#D97706', '#B45309', 'rgba(217, 119, 6, 0.12)'],
+            rose: ['#E11D48', '#BE123C', 'rgba(225, 29, 72, 0.12)']
+          };
+          var savedAccent = localStorage.getItem('looma_accent_color');
+          if (savedAccent && accents[savedAccent]) {
+            document.documentElement.style.setProperty('--brand-primary', accents[savedAccent][0]);
+            document.documentElement.style.setProperty('--brand-primary-hover', accents[savedAccent][1]);
+            document.documentElement.style.setProperty('--brand-primary-subtle', accents[savedAccent][2]);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-ecru text-charcoal antialiased min-h-screen">
+    <div id="root"></div>
+    <section id="looma-startup-error" hidden role="status" style="margin:3rem auto;max-width:28rem;padding:1rem;font-family:system-ui,sans-serif">
+      <h1>LOOMA could not load</h1>
+      <p>Reload the page to retry.</p>
+      <button type="button">Reload LOOMA</button>
+    </section>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
