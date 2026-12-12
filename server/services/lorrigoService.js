@@ -1,5 +1,84 @@
 const pickupAddressesUrl = 'https://app.lorrigo.com/api/v2/pickup-address?page=1&limit=15';
 
+const apiBase = 'https://app.lorrigo.com/api/v2';
+const RETRY_DELAYS_MS = [500, 1500];
+
+// Retries network failures and 5xx responses; auth and client errors return immediately.
+export async function fetchWithRetry(url, options, delays = RETRY_DELAYS_MS) {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(url, options).catch(() => null);
+    if (response && response.status < 500) return response;
+    if (attempt >= delays.length || options?.signal?.aborted) return response;
+    await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+  }
+}
+
+function findValue(node, match) {
+  if (!node || typeof node !== 'object') return null;
+  for (const [key, value] of Object.entries(node)) {
+    if (match(key, value)) return { parent: node, value };
+  }
+  for (const value of Object.values(node)) {
+    const found = findValue(value, match);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function lorrigoJson(path, { token, body, method = 'POST' }) {
+  const response = await fetch(`${apiBase}${path}`, {
+    method,
+    headers: {
+      Accept: 'application/json',
+      ...(body && { 'Content-Type': 'application/json' }),
+      ...(token && { Authorization: `Bearer ${token}` })
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000)
+  }).catch(() => null);
+  const data = await response?.json().catch(() => null);
+  return { status: response?.status ?? 0, data };
+}
+
+export async function loginLorrigo(email, password) {
+  if (!email || !password) return { ok: false, code: 'MISSING_LOGIN', error: 'Enter the Lorrigo email and password.' };
+  const { status, data } = await lorrigoJson('/auth/login', { body: { email, password } });
+  if (status === 400 || status === 401 || status === 403) {
+    return { ok: false, code: 'INVALID_LOGIN', error: 'Lorrigo rejected the email or password.' };
+  }
+  if (status < 200 || status >= 300) {
+    return { ok: false, code: 'UNAVAILABLE', error: 'Lorrigo login is temporarily unavailable.' };
+  }
+  const token = findValue(data, (key, value) =>
+    /^(token|accessToken|access_token|jwt)$/i.test(key) && typeof value === 'string' && value)?.value;
+  if (!token) {
+    return { ok: false, code: 'UNSUPPORTED_LOGIN', error: 'Lorrigo login needs extra verification, so automatic key recovery is not possible.' };
+  }
+  return { ok: true, token };
+}
+
+// Regenerates the stored key when its id is known, otherwise creates a new one.
+export async function mintLorrigoApiKey({ email, password, keyId, name = 'LOOMA Auto' }) {
+  const login = await loginLorrigo(email, password);
+  if (!login.ok) return login;
+
+  const attempts = [];
+  if (keyId) attempts.push(`/users/api-keys/${encodeURIComponent(keyId)}/regenerate`);
+  attempts.push('/users/api-keys');
+
+  for (const path of attempts) {
+    const { status, data } = await lorrigoJson(path, { token: login.token, body: path.endsWith('/regenerate') ? undefined : { name } });
+    if (status >= 200 && status < 300) {
+      const found = findValue(data, (_, value) => typeof value === 'string' && value.startsWith('lor_sk_'));
+      if (found) {
+        return { ok: true, apiKey: found.value, keyId: found.parent.id != null ? String(found.parent.id) : keyId || null };
+      }
+    }
+  }
+  return { ok: false, code: 'MINT_FAILED', error: 'Lorrigo did not issue a new API key.' };
+}
+
 export async function testLorrigoConnection(apiKey) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) {
     return { connected: false, error: 'Enter a Lorrigo API key.' };
@@ -21,7 +100,7 @@ export async function testLorrigoConnection(apiKey) {
 
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
-      return { connected: false, error: 'Lorrigo rejected this key or it cannot read pickup addresses.' };
+      return { connected: false, authRejected: true, error: 'Lorrigo rejected this key or it cannot read pickup addresses.' };
     }
     if (response.status === 429) {
       return { connected: false, error: 'Lorrigo is limiting requests. Please try again shortly.' };
@@ -82,11 +161,11 @@ export async function listLorrigoOrders({ apiKey, startDate, endDate, awbNumbers
       url.searchParams.set('search_field', 'awb');
     }
 
-    const response = await fetch(url, {
+    const response = await fetchWithRetry(url, {
       headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
       redirect: 'error',
       signal
-    }).catch(() => null);
+    });
 
     if (response?.status === 401 || response?.status === 403) {
       throw new Error('Lorrigo denied access to orders. Check the connection key permissions.');

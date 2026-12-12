@@ -4,7 +4,6 @@ import { decryptCredentials, encryptCredentials } from '../utils/credentialCrypt
 export const SHOPIFY_STORE_DOMAIN_ERROR = 'Enter your Shopify store address in the format your-store.myshopify.com. Check the spelling of myshopify.com.';
 export const SHOPIFY_CLIENT_CREDENTIALS = 'client_credentials';
 const requiredScopes = ['read_orders', 'read_products'];
-const allowedScopes = new Set([...requiredScopes, 'read_all_orders']);
 const renewals = new Map();
 
 export function normalizeShopifyStoreDomain(value) {
@@ -46,7 +45,7 @@ export async function issueShopifyClientToken({ storeDomain, clientId, clientSec
   if (!requiredScopes.every(scope => scopes.includes(scope))) {
     throw new Error('The Shopify app needs Read orders and Read products access.');
   }
-  if (scopes.some(scope => !allowedScopes.has(scope))) {
+  if (scopes.some(scope => !scope.startsWith('read_'))) {
     throw new Error('Use a dedicated Shopify app with read-only access to orders and products.');
   }
   return {

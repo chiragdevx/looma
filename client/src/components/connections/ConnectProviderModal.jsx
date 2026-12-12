@@ -40,11 +40,20 @@ export default function ConnectProviderModal({
   const [activeShopifyTab, setActiveShopifyTab] = useState('oauth'); // 'oauth' | 'token'
   const [shopifyDomain, setShopifyDomain] = useState(initialShopifyDomain);
   const [shopifyAccessToken, setShopifyAccessToken] = useState('');
+  const [shopifyClientId, setShopifyClientId] = useState('');
+  const [shopifyClientSecret, setShopifyClientSecret] = useState('');
+  const shopifyAppCredentials = shopifyClientId.trim() && shopifyClientSecret.trim()
+    ? { clientId: shopifyClientId.trim(), clientSecret: shopifyClientSecret.trim(), authType: 'client_credentials' }
+    : null;
 
   // Shiprocket Form States
   const [shiprocketEmail, setShiprocketEmail] = useState('');
   const [shiprocketPassword, setShiprocketPassword] = useState('');
   const [lorrigoApiKey, setLorrigoApiKey] = useState('');
+  const [lorrigoEmail, setLorrigoEmail] = useState('');
+  const [lorrigoPassword, setLorrigoPassword] = useState('');
+  const lorrigoAutoLogin = lorrigoEmail.trim() && lorrigoPassword ? { email: lorrigoEmail.trim(), password: lorrigoPassword } : null;
+  const lorrigoReady = Boolean(lorrigoApiKey.trim() || lorrigoAutoLogin);
 
   // Meta Ads Form & Discovery States (1-Click Facebook OAuth + BM/Account Picker)
   const [metaStep, setMetaStep] = useState('auth'); // 'auth' | 'select'
@@ -72,6 +81,10 @@ export default function ConnectProviderModal({
       setTestResult(null);
       setSaveError(null);
       setLorrigoApiKey('');
+      setShopifyClientId('');
+      setShopifyClientSecret('');
+      setLorrigoEmail('');
+      setLorrigoPassword('');
       setShowPassword(false);
       setIsTesting(false);
       setIsSaving(false);
@@ -251,7 +264,9 @@ export default function ConnectProviderModal({
     try {
       let payload = {};
       if (provider === 'shopify') {
-        payload = { storeDomain: shopifyDomain.trim(), accessToken: shopifyAccessToken.trim() };
+        payload = shopifyAppCredentials
+          ? { storeDomain: shopifyDomain.trim(), ...shopifyAppCredentials }
+          : { storeDomain: shopifyDomain.trim(), accessToken: shopifyAccessToken.trim() };
       } else if (provider === 'shiprocket') {
         payload = { email: shiprocketEmail.trim(), password: shiprocketPassword.trim() };
       } else if (provider === 'lorrigo') {
@@ -291,17 +306,19 @@ export default function ConnectProviderModal({
       let payload = {};
       if (provider === 'shopify') {
         const domain = shopifyDomain.trim();
-        if (!domain || !shopifyAccessToken.trim()) {
-          throw new Error('Please provide both Store Domain and Admin API Access Token.');
+        if (!domain || (!shopifyAccessToken.trim() && !shopifyAppCredentials)) {
+          throw new Error('Please provide the Store Domain and either an Admin API Access Token or the app Client ID and Client Secret.');
         }
-        payload = { storeDomain: domain, accessToken: shopifyAccessToken.trim(), authType: 'direct_api' };
+        payload = shopifyAppCredentials
+          ? { storeDomain: domain, ...shopifyAppCredentials }
+          : { storeDomain: domain, accessToken: shopifyAccessToken.trim(), authType: 'direct_api' };
       } else if (provider === 'shiprocket') {
         if (!shiprocketEmail.trim() || !shiprocketPassword.trim()) {
           throw new Error('Please provide both Shiprocket Email and Password.');
         }
         payload = { email: shiprocketEmail.trim(), password: shiprocketPassword.trim(), forceConnect: Boolean(force) };
       } else if (provider === 'lorrigo') {
-        payload = { apiKey: lorrigoApiKey.trim() };
+        payload = { apiKey: lorrigoApiKey.trim(), ...(lorrigoAutoLogin && { autoLogin: lorrigoAutoLogin }) };
       } else if (provider === 'meta') {
         const token = metaAccessToken.trim();
         if (!token) {
@@ -479,6 +496,31 @@ export default function ConnectProviderModal({
                     </div>
                   </div>
 
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Or, for a Dev Dashboard app, enter its Client ID and Client Secret instead. LOOMA renews the 24-hour token automatically.
+                    </p>
+                    <input
+                      type="text"
+                      aria-label="Shopify app Client ID"
+                      placeholder="Client ID"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={shopifyClientId}
+                      onChange={(e) => setShopifyClientId(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] font-mono text-xs focus:outline-hidden focus:border-[var(--brand-primary)]"
+                    />
+                    <input
+                      type="password"
+                      aria-label="Shopify app Client Secret"
+                      placeholder="Client Secret"
+                      autoComplete="new-password"
+                      value={shopifyClientSecret}
+                      onChange={(e) => setShopifyClientSecret(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] font-mono text-xs focus:outline-hidden focus:border-[var(--brand-primary)]"
+                    />
+                  </div>
+
                   <div className="p-3 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-2xl text-[11px] text-[var(--text-muted)] space-y-1">
                     <p>Use the Admin API access token from the app installed on this store.</p>
                     <a href="https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens"
@@ -600,6 +642,31 @@ export default function ConnectProviderModal({
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] font-mono text-xs focus:border-[var(--brand-primary)]"
                 />
               </div>
+              <div className="space-y-2 pt-1">
+                <p className="text-[var(--text-muted)]">
+                  Optional: add your Lorrigo login so LOOMA can issue a new API key automatically if this one is revoked or stops working. The login is stored encrypted. Leave the API key empty to have LOOMA create one.
+                </p>
+                <input
+                  type="email"
+                  aria-label="Lorrigo login email"
+                  placeholder="Lorrigo login email"
+                  autoComplete="off"
+                  value={lorrigoEmail}
+                  onChange={(e) => { setLorrigoEmail(e.target.value); setSaveError(null); }}
+                  disabled={isTesting || isSaving}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] text-xs focus:border-[var(--brand-primary)]"
+                />
+                <input
+                  type="password"
+                  aria-label="Lorrigo login password"
+                  placeholder="Lorrigo login password"
+                  autoComplete="new-password"
+                  value={lorrigoPassword}
+                  onChange={(e) => { setLorrigoPassword(e.target.value); setSaveError(null); }}
+                  disabled={isTesting || isSaving}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] text-xs focus:border-[var(--brand-primary)]"
+                />
+              </div>
             </div>
           )}
 
@@ -664,7 +731,7 @@ export default function ConnectProviderModal({
                       {/* Primary CTA: Discover Accounts */}
                       <button
                         type="button"
-                        onClick={handleDiscoverMetaAccounts}
+                        onClick={() => handleDiscoverMetaAccounts()}
                         disabled={isDiscoveringMeta || !metaAccessToken.trim()}
                         className="w-full py-2.5 px-4 rounded-xl font-bold font-sans text-xs bg-indigo-600 hover:bg-indigo-700 text-white transition flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-50"
                       >
@@ -1052,7 +1119,7 @@ export default function ConnectProviderModal({
                 <button
                   type="button"
                   onClick={handleConnectAndSave}
-                  disabled={isSaving || isTesting || (provider === 'lorrigo' && !lorrigoApiKey.trim())}
+                  disabled={isSaving || isTesting || (provider === 'lorrigo' && !lorrigoReady)}
                   className="btn-tactile gp-button-primary text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
                 >
                   <span>{isSaving ? 'Connecting…' : 'Connect & Save'}</span>

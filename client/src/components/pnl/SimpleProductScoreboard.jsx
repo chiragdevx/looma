@@ -349,6 +349,8 @@ export default function SimpleProductScoreboard({
 
       return {
         ...p,
+        // Blank merchant SKUs are valid, so rows are identified by the catalog variant
+        rowKey: p.productId || p.sku || 'UNKNOWN',
         sku: p.sku || 'UNKNOWN',
         productName: p.productName || p.name || 'Product',
         imageUrl,
@@ -717,14 +719,14 @@ export default function SimpleProductScoreboard({
             <tbody className="divide-y divide-[var(--border)] text-xs font-mono">
               {filtered.length > 0 ? (
                 filtered.map((p) => {
-                  const isExpanded = expandedSku === p.sku;
+                  const isExpanded = expandedSku === p.rowKey;
                   const isProfitable = p.profit >= 0;
                   const hasOrders = p.orders > 0;
 
                   return (
-                    <React.Fragment key={p.sku}>
+                    <React.Fragment key={p.rowKey}>
                       <tr 
-                        onClick={() => setExpandedSku(isExpanded ? null : p.sku)}
+                        onClick={() => setExpandedSku(isExpanded ? null : p.rowKey)}
                         className={`hover:bg-[var(--hover)]/60 cursor-pointer transition-colors ${
                           isExpanded ? 'bg-[var(--surface-subtle)]/50' : ''
                         }`}

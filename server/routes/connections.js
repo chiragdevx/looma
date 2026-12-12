@@ -10,7 +10,7 @@ import {
 } from '../services/connectionManager.js';
 import { normalizeShopifyStoreDomain, SHOPIFY_STORE_DOMAIN_ERROR, testShopifyConnection } from '../services/shopifyService.js';
 import { issueShopifyClientToken, SHOPIFY_CLIENT_CREDENTIALS } from '../services/shopifyTokenService.js';
-import { listLorrigoPickupAddresses, testLorrigoConnection } from '../services/lorrigoService.js';
+import { listLorrigoPickupAddresses, loginLorrigo, mintLorrigoApiKey, testLorrigoConnection } from '../services/lorrigoService.js';
 import { lorrigoChannelId, matchesLorrigoScope, readLorrigoOrders } from '../services/fulfillmentReadService.js';
 import { testMetaConnection, fetchAccessibleAdAccounts } from '../services/metaAdsService.js';
 import { queryOneAsync, runAsync } from '../db/database.js';
@@ -476,6 +476,12 @@ router.post('/lorrigo/verify', requireTenantAdmin, async (req, res) => {
   res.json({ success: true, data: result });
 });
 
+function readAutoLogin(body) {
+  const email = typeof body?.autoLogin?.email === 'string' ? body.autoLogin.email.trim() : '';
+  const password = typeof body?.autoLogin?.password === 'string' ? body.autoLogin.password : '';
+  return email && password ? { email, password } : null;
+}
+
 /**
  * POST /api/connections/:provider/verify
  * Live-tests provider credentials without saving them
@@ -582,7 +588,17 @@ router.post('/:provider/connect', requireTenantAdmin, async (req, res) => {
     }
 
     if (provider === 'lorrigo') {
-      const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      let apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      const autoLogin = readAutoLogin(body);
+      let keyId;
+      if (!apiKey && autoLogin) {
+        const minted = await mintLorrigoApiKey(autoLogin);
+        if (!minted.ok) return res.status(400).json({ success: false, error: minted.error });
+        ({ apiKey, keyId } = minted);
+      } else if (autoLogin) {
+        const login = await loginLorrigo(autoLogin.email, autoLogin.password);
+        if (!login.ok) return res.status(400).json({ success: false, error: login.error });
+      }
       const verification = await testLorrigoConnection(apiKey);
       if (!verification.connected) {
         return res.status(400).json({ success: false, error: verification.error });
@@ -592,7 +608,7 @@ router.post('/:provider/connect', requireTenantAdmin, async (req, res) => {
         tenantId,
         provider,
         authType: 'direct_api',
-        credentials: { apiKey },
+        credentials: { apiKey, ...(keyId && { keyId }), ...(autoLogin && { autoLogin }) },
         accountName: 'Lorrigo Account'
       });
       return res.json({ success: true, data: connection });

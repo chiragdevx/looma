@@ -145,6 +145,7 @@ export default function SimpleProfitBar({
   recordedShipping = [],
   adSpend = 0,
   fees = 0,
+  salesGst = 0,
   overheads = 0,
   rawOverheads = 0,
   overheadsByCategory = {},
@@ -160,7 +161,7 @@ export default function SimpleProfitBar({
   const safeRev = revenue > 0 ? revenue : 1;
   const isLoss = profit < 0;
   const incomplete = profit == null;
-  const totalExpenses = cogs + packaging + shipping + adSpend + fees + overheads;
+  const totalExpenses = cogs + packaging + shipping + adSpend + fees + (salesGst ?? 0) + overheads;
 
   // Percentage calculations against total sales revenue
   const cogsPct = Number(((cogs / safeRev) * 100).toFixed(1));
@@ -168,6 +169,7 @@ export default function SimpleProfitBar({
   const shippingPct = Number(((shipping / safeRev) * 100).toFixed(1));
   const adPct = Number(((adSpend / safeRev) * 100).toFixed(1));
   const feesPct = Number(((fees / safeRev) * 100).toFixed(1));
+  const salesGstPct = salesGst == null ? null : Number(((salesGst / safeRev) * 100).toFixed(1));
   const profitPct = Number(((profit / safeRev) * 100).toFixed(1));
 
   // Dynamic overhead slices based on authentic categories in manual_costs
@@ -297,6 +299,17 @@ export default function SimpleProfitBar({
       textColor: 'text-cyan-600 dark:text-cyan-400',
       borderClass: 'border-cyan-500/30',
       desc: 'Card processing & COD fees'
+    },
+    {
+      id: 'salesGst',
+      label: 'GST on Sales',
+      amount: salesGst,
+      percent: salesGstPct,
+      color: '#94A3B8', // Slate
+      bgClass: 'bg-slate-400',
+      textColor: 'text-slate-600 dark:text-slate-300',
+      borderClass: 'border-slate-400/30',
+      desc: 'Output GST collected from customers and remitted to the government'
     },
     ...overheadSlices,
     {

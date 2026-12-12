@@ -159,8 +159,9 @@ async function runTests() {
     assert.strictEqual(fin.gstProvenance.pgGst, GST_PROVENANCE.GST_ESTIMATED);
 
     // Management Provisional vs Statutory Separation:
-    // Provisional Management ITC = 180 + 180 + 360 + 36 + 11.70 = 767.70
-    assert.strictEqual(fin.settled.provisionalManagementItc, 767.70);
+    // Provisional Management ITC = Courier 180 + Manual 180 + PG 36 + Checkout 11.70 = 407.70
+    // (Meta GST is part of the billed ad cost without verified statutory credit)
+    assert.strictEqual(fin.settled.provisionalManagementItc, 407.70);
     assert.strictEqual(fin.settled.statutoryClaimableItc, null, 'Statutory ITC must be null until GSTR-2B verification exists');
     assert.strictEqual(fin.settled.statutoryNetGstPayable, null, 'Statutory Net GST must be null until GSTR-2B verification exists');
     assert.strictEqual(fin.statutoryItcCapabilityState, 'NOT_YET_AVAILABLE');

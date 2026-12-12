@@ -546,6 +546,57 @@ export async function syncShopifyCatalog({ tenantId, storeDomain, accessToken, d
  * 4. Merchant SKU ONLY IF UNAMBIGUOUS (single variant exists for SKU)
  * 5. Unresolved (Zero title/name fallback)
  */
+/**
+ * Customer refunds per order line, in the order's tax-inclusive currency amount.
+ * Successful refund transactions are the cash truth; itemized refund lines and shipping
+ * refunds decide how that cash is split across lines. Orders without refunds return zeros.
+ */
+export function computeShopifyLineRefunds(ord, lineWeights = new Map()) {
+  const lines = ord?.line_items || [];
+  const refunds = ord?.refunds || [];
+  const result = new Map(lines.map(line => [String(line.id), 0]));
+  if (!refunds.length || !lines.length) return result;
+
+  const taxExclusive = ord.taxes_included === false;
+  const itemized = new Map();
+  let shippingRefund = 0;
+  let transactionTotal = 0;
+  for (const refund of refunds) {
+    for (const item of refund.refund_line_items || []) {
+      const amount = Number(item.subtotal) + (taxExclusive ? Number(item.total_tax) || 0 : 0);
+      if (!Number.isFinite(amount)) continue;
+      const key = String(item.line_item_id);
+      itemized.set(key, (itemized.get(key) || 0) + amount);
+    }
+    for (const adjustment of refund.order_adjustments || []) {
+      if (adjustment.kind !== 'shipping_refund') continue;
+      const amount = -(Number(adjustment.amount) || 0) - (taxExclusive ? Number(adjustment.tax_amount) || 0 : 0);
+      if (amount > 0) shippingRefund += amount;
+    }
+    for (const transaction of refund.transactions || []) {
+      if (transaction.kind === 'refund' && transaction.status === 'success') {
+        transactionTotal += Number(transaction.amount) || 0;
+      }
+    }
+  }
+
+  const weightOf = line => lineWeights.get(String(line.id)) ?? (1 / lines.length);
+  const lineBasis = new Map(lines.map(line => {
+    const key = String(line.id);
+    return [key, (itemized.get(key) || 0) + shippingRefund * weightOf(line)];
+  }));
+  const itemizedTotal = [...lineBasis.values()].reduce((sum, value) => sum + value, 0);
+  const total = transactionTotal > 0 ? transactionTotal : itemizedTotal;
+  if (total <= 0) return result;
+
+  for (const line of lines) {
+    const key = String(line.id);
+    const share = itemizedTotal > 0 ? lineBasis.get(key) / itemizedTotal : weightOf(line);
+    result.set(key, Number((total * share).toFixed(2)));
+  }
+  return result;
+}
+
 export function resolveLineItemProduct(line, catalogProducts = []) {
   if (!line || !Array.isArray(catalogProducts)) return null;
   const lineVarId = line.variant_id ? String(line.variant_id) : null;
@@ -731,6 +782,11 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
         const disc = parseFloat(l.total_discount || 0) || 0;
         return sum + (parseFloat(l.price) * qty - disc);
       }, 0);
+      const lineWeights = new Map(lines.map(l => {
+        const net = Math.max(0, (parseFloat(l.price) * (parseInt(l.quantity, 10) || 1)) - (parseFloat(l.total_discount || 0) || 0));
+        return [String(l.id), rawMerchTotal > 0 ? net / rawMerchTotal : 1 / Math.max(1, lines.length)];
+      }));
+      const lineRefunds = computeShopifyLineRefunds(ord, lineWeights);
 
       for (const line of lines) {
         const lineSku = (line.sku || '').trim();
@@ -781,7 +837,8 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
           fulfillmentTracking: Array.isArray(ord.fulfillments) ? JSON.stringify(trackingByLine.get(String(line.id)) || []) : null,
           tags: orderTags,
           cancelledAt: cancelledAtIso,
-          cancelReason
+          cancelReason,
+          refundedAmount: lineRefunds.get(String(line.id)) ?? 0
         });
       }
     }
@@ -809,6 +866,7 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
       r.tags,
       r.cancelledAt,
       r.cancelReason,
+      r.refundedAmount,
       cleanTenantId,
       nowIso
     ]);
@@ -819,7 +877,7 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
         'id', 'shopify_order_id', 'date', 'sku', 'product_id', 'product_name',
         'payment_gateway', 'total_gmv', 'subtotal_price', 'total_tax',
         'financial_status', 'fulfillment_status', 'customer_city', 'customer_state',
-        'quantity', 'line_item_id', 'fulfillment_tracking', 'tags', 'cancelled_at', 'cancel_reason', 'tenant_id', 'created_at'
+        'quantity', 'line_item_id', 'fulfillment_tracking', 'tags', 'cancelled_at', 'cancel_reason', 'refunded_amount', 'tenant_id', 'created_at'
       ],
       rows: orderRows,
       conflictTarget: 'id',
@@ -843,6 +901,7 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
         'tags = EXCLUDED.tags',
         'cancelled_at = EXCLUDED.cancelled_at',
         'cancel_reason = EXCLUDED.cancel_reason',
+        'refunded_amount = EXCLUDED.refunded_amount',
         'tenant_id = EXCLUDED.tenant_id'
       ],
       chunkSize: 200

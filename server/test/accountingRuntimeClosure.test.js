@@ -84,12 +84,12 @@ console.log('================================================================\n'
   assert.strictEqual(financials.settled.cm1, 70000.00);
   // CM2 = 70000 - 10000 (base shipping) - 2000 (base PG) - 650 (base checkout) = 57350.00
   assert.strictEqual(financials.settled.cm2, 57350.00);
-  // CM3 / Contribution Profit = 57350 - 25000 (Meta Base Spend) = 32350.00
-  assert.strictEqual(financials.settled.cm3, 32350.00);
+  // CM3 / Contribution Profit = 57350 - 29500 (Meta spend incl. 18% GST) = 27850.00
+  assert.strictEqual(financials.settled.cm3, 27850.00);
   // Manual Operating Overheads = 50847.46
   assert.strictEqual(financials.settled.operatingOverheads, 50847.46);
-  // EBITDA = CM3 - Overheads = 32350.00 - 50847.46 = -18497.46 (Operating Loss)
-  assert.strictEqual(financials.settled.ebitda, -18497.46);
+  // EBITDA = CM3 - Overheads = 27850.00 - 50847.46 = -22997.46 (Operating Loss)
+  assert.strictEqual(financials.settled.ebitda, -22997.46);
 
   console.log('✓ Test 1 Passed: Manual cost -> DB -> Engine -> CM1/CM2/CM3 -> EBITDA verified.');
 }
@@ -122,23 +122,24 @@ console.log('================================================================\n'
 
   const fin = calculateUnifiedFinancials(mockGroup);
   // Output GST = 1800.00
-  // Total ITC = Courier(180) + Ad(360) + PG(36) + Checkout(11.70) + ManualOverhead(180) = 767.70
-  // Net GST Payable = 1800 - 767.70 = 1032.30
+  // Total ITC = Courier(180) + PG(36) + Checkout(11.70) + ManualOverhead(180) = 407.70 (Meta GST is a billed cost, not ITC)
+  // Net GST Payable = 1800 - 407.70 = 1392.30
   assert.strictEqual(fin.settled.outputGst, 1800.00);
-  assert.strictEqual(fin.settled.netGstPayable, 1032.30);
+  assert.strictEqual(fin.settled.netGstPayable, 1392.30);
 
   // Invariant: EBITDA must NOT subtract Net GST Payable!
   // CM1 = 10000 - 3000 = 7000
   // CM2 = 7000 - 1000 - 200 - 65 = 5735
-  // CM3 = 5735 - 2000 = 3735
-  // EBITDA = 3735 - 1000 = 2735.00
-  assert.strictEqual(fin.settled.ebitda, 2735.00, 'EBITDA must be 2735.00 net of direct expenses and overheads');
+  // CM3 = 5735 - 2360 (Meta spend incl. 18% GST) = 3375
+  // EBITDA = 3375 - 1000 = 2375.00
+  assert.strictEqual(fin.settled.ebitda, 2375.00, 'EBITDA must be 2375.00 net of direct expenses and overheads');
 
   // Accounting PAT must be null (not manufactured)
   assert.strictEqual(fin.settled.accountingPat, null, 'Accounting PAT must remain null without tax/depreciation inputs');
 
-  // Management Cash Profit After GST = 2735.00 - 1032.30 = 1702.70
-  assert.strictEqual(fin.settled.cashProfitAfterGst, 1702.70);
+  // Cash after settling GST: 11800 sales − 3000 COGS − 1180 freight − 236 PG − 76.70 checkout − 2360 ads
+  // − 1180 overheads − 1392.30 net GST = 2375.00, identical to ex-GST EBITDA (GST is pass-through).
+  assert.strictEqual(fin.settled.cashProfitAfterGst, 2375.00);
 
   console.log('✓ Test 2 Passed: GST liability decoupled from EBITDA & accounting PAT.');
 }

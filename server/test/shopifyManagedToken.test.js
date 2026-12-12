@@ -19,6 +19,11 @@ const database = connectionString ? new URL(connectionString) : null;
 const local = database?.pathname === '/looma_dev' && ['localhost', '127.0.0.1'].includes(database.hostname);
 test.after(closeDb);
 
+test('managed issuance accepts any read-only scope set', async t => {
+  t.mock.method(globalThis, 'fetch', async () => tokenResult(1, 'read_orders,read_all_orders,read_products,read_inventory,read_fulfillments,read_locations'));
+  assert.equal((await issueShopifyClientToken(appCredentials)).renewalMode, 'client_credentials');
+});
+
 test('managed issuance rejects unknown domains, excess access, and unsanitized provider errors', async t => {
   let providerResponse = () => tokenResult(1, 'read_orders,read_products,write_products');
   const fetchMock = t.mock.method(globalThis, 'fetch', async () => providerResponse());

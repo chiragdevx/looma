@@ -115,15 +115,24 @@ describe('LOOMA Live Actuals Accounting Event Ledger & Transparency Test Suite',
     // Packaging Cost = 2 units * ₹20 + 1 unit * ₹30 = ₹70.00 (burned on all placed units)
     assert.strictEqual(la.grossPackagingActivity, 70.00, 'Gross Packaging Activity must match unit packaging * placed units');
 
-    // CM1 Activity = Net Sales (₹1000) − Net COGS (₹300) - Packaging (₹70) = ₹630.00
-    assert.strictEqual(la.cm1Activity, 630.00, 'CM1 Activity must equal Net Sales − Net COGS − Packaging Cost');
+    // Ex-GST Net Sales = ₹1000 / 1.05 = ₹952.38 (output GST ₹47.62 is remitted, not earned)
+    assert.strictEqual(la.outputGstActivity, 47.62, 'Output GST must be removed from net sales at the product slab');
+    assert.strictEqual(la.netSalesExGst, 952.38, 'Ex-GST net sales must equal Net Sales / (1 + GST slab)');
 
-    // PG Fees = 2% on Prepaid Placed (₹1000) = ₹20.00
-    // Checkout Fees = 0.65% on Total Placed (₹2500) = ₹16.25
-    const totalFees = (la.actualPgFees || 0) + (la.actualCheckoutFees || 0);
+    // CM1 Activity = Ex-GST Net Sales (₹952.38) − Net COGS (₹300) - Packaging (₹70) = ₹582.38
+    assert.strictEqual(la.cm1Activity, 582.38, 'CM1 Activity must equal ex-GST Net Sales − Net COGS − Packaging Cost');
 
-    // CM2 Activity = CM1 (₹630) − Logistics (₹218.30) − Fees = ₹411.70 − Fees
-    assert.strictEqual(la.cm2Activity, Number((630.00 - 218.30 - totalFees).toFixed(2)), 'CM2 Activity must equal CM1 − Logistics − Fees');
+    // PG Fees = 2% on Prepaid Placed (₹1000) = ₹20.00 (product rate)
+    // Checkout Fees = 0.65% on Total Placed (₹2500) = ₹16.25 (product rate)
+    assert.strictEqual(la.actualPgFees, 20.00, 'PG fees must use the configured product rate on prepaid GMV');
+    assert.strictEqual(la.actualCheckoutFees, 16.25, 'Checkout fees must use the configured product rate on placed GMV');
+    const totalFees = la.actualPgFees + la.actualCheckoutFees;
+
+    // Verified courier GST (₹10.80 + ₹22.50) is input credit, so the courier cost is ₹218.30 − ₹33.30 = ₹185.00
+    assert.strictEqual(la.actualLogisticsNetOfGst, 185.00, 'Courier cost must exclude verified courier GST');
+
+    // CM2 Activity = CM1 (₹582.38) − Courier ex-GST (₹185.00) − Fees
+    assert.strictEqual(la.cm2Activity, Number((582.38 - 185.00 - totalFees).toFixed(2)), 'CM2 Activity must equal CM1 − Logistics − Fees');
 
     // CM3 Activity = CM2 − Meta Total Spend (₹400.00 base + 18% GST ₹72.00 = ₹472.00)
     assert.strictEqual(la.actualMetaSpend, 472.00, 'Actual Meta spend must include 18% GST');
@@ -142,12 +151,12 @@ describe('LOOMA Live Actuals Accounting Event Ledger & Transparency Test Suite',
     const proj = data.pnl.projected.portfolio;
 
     // Actual ROI = (Live EBITDA / Actual Invested Cost) * 100
-    const actualInvestedCost = la.netCogsActivity + (la.grossPackagingActivity || 0) + la.actualLogistics + (la.actualPgFees || 0) + (la.actualCheckoutFees || 0) + la.actualMetaSpend;
+    const actualInvestedCost = la.netCogsActivity + (la.grossPackagingActivity || 0) + la.actualLogisticsNetOfGst + (la.actualPgFees || 0) + (la.actualCheckoutFees || 0) + la.actualMetaSpend;
     const expectedActualRoi = Number(((la.liveOperatingEbitda / actualInvestedCost) * 100).toFixed(1));
     assert.strictEqual(la.actualRoi, expectedActualRoi, 'Actual ROI must match mathematical formula');
 
     // Projected ROI = (Projected EBITDA / Projected Invested Cost) * 100
-    const projInvestedCost = proj.projectedCogs + (proj.projectedPackaging || 0) + proj.projectedShippingFreight + proj.projectedPgFees + proj.projectedCheckoutFees + proj.metaSpend;
+    const projInvestedCost = proj.projectedCogs + (proj.projectedPackaging || 0) + proj.projectedShippingNetOfGst + proj.projectedPgFees + proj.projectedCheckoutFees + proj.metaSpend;
     const expectedProjRoi = Number(((proj.projectedEbitda / projInvestedCost) * 100).toFixed(1));
     assert.strictEqual(proj.projectedRoi, expectedProjRoi, 'Projected ROI must match mathematical formula');
   });
@@ -164,5 +173,20 @@ describe('LOOMA Live Actuals Accounting Event Ledger & Transparency Test Suite',
     assert.ok(metadata.source && metadata.source.includes('Shiprocket'), 'Source must be Shiprocket');
     assert.ok(metadata.sampleSize > 0, 'Sample size must be non-zero');
     assert.ok(metadata.effectiveCostPerShipment > 0, 'Effective cost per shipment must be positive');
+  });
+
+  it('6. Customer refunds reduce net sales once; a refund recorded on a COD RTO is not deducted twice', async () => {
+    await executeAsync(`UPDATE shopify_orders SET refunded_amount = 100 WHERE id = 'so_live_1' AND tenant_id = ?`, [testTenantId]);
+    await executeAsync(`UPDATE shopify_orders SET refunded_amount = 1500 WHERE id = 'so_live_2' AND tenant_id = ?`, [testTenantId]);
+    try {
+      const data = await getCanonicalIntelligenceData({ tenantId: testTenantId, startDate: '2026-08-01', endDate: '2026-08-25' });
+      const la = data.pnl.liveActuals.portfolio;
+      assert.strictEqual(la.refundReversal, 100.00, 'Only the refund outside the RTO reversal counts');
+      // Net Sales = ₹2500 − ₹1500 RTO − ₹100 refund = ₹900
+      assert.strictEqual(la.netSalesActivity, 900.00);
+      assert.strictEqual(la.deliveredRevenue, 900.00, 'Delivered revenue must exclude refunded value');
+    } finally {
+      await executeAsync(`UPDATE shopify_orders SET refunded_amount = NULL WHERE tenant_id = ?`, [testTenantId]);
+    }
   });
 });

@@ -58,20 +58,26 @@ export default function SimpleProfitSteps({
 
   // Values
   const placedGmv = isProjected ? (portfolio.grossPlacedGmv || 0) : (portfolio.grossSalesActivity || 0);
-  const deliveredRev = isProjected ? (portfolio.projectedBaseNetRevenue ?? portfolio.projectedDeliveredRevenue ?? 0) : (portfolio.netSalesActivity || 0);
+  // Revenue after removing output GST collected from customers (remitted, not earned)
+  const deliveredRev = isProjected ? portfolio.projectedBaseNetRevenue ?? null : portfolio.netSalesExGst ?? null;
+  const salesGst = isProjected ? portfolio.projectedOutputGst ?? null : portfolio.outputGstActivity ?? null;
+  const netSalesGross = isProjected ? portfolio.projectedDeliveredRevenue ?? null : portfolio.netSalesActivity ?? null;
   const cogs = isProjected ? (portfolio.projectedCogs || 0) : (portfolio.netCogsActivity || 0);
   const packaging = isProjected ? (portfolio.portfolioProjectedPackaging ?? portfolio.projectedPackagingCost ?? 0) : (portfolio.grossPackagingActivity ?? 0);
-  const cm1 = isProjected ? (portfolio.projectedCm1 ?? (deliveredRev - cogs - packaging)) : (portfolio.cm1Activity ?? (deliveredRev - cogs - packaging));
+  const cm1 = isProjected ? portfolio.projectedCm1 ?? null : portfolio.cm1Activity ?? null;
   const freight = portfolio.expectedFreightMetadata;
-  const shipping = isProjected ? portfolio.projectedShippingFreight : portfolio.actualLogistics;
+  // Courier GST with a verified split is claimable input credit, so profit uses the ex-GST courier cost
+  const shipping = isProjected
+    ? portfolio.projectedShippingNetOfGst ?? portfolio.projectedShippingFreight
+    : portfolio.actualLogisticsNetOfGst ?? portfolio.actualLogistics;
   const pgFees = isProjected ? portfolio.projectedPgFees : portfolio.actualPgFees;
   const checkoutFees = isProjected ? portfolio.projectedCheckoutFees : portfolio.actualCheckoutFees;
   const fees = pgFees == null || checkoutFees == null ? null : pgFees + checkoutFees;
-  const cm2 = isProjected ? (portfolio.projectedCm2 ?? (cm1 - shipping - fees)) : (portfolio.cm2Activity ?? (cm1 - shipping - fees));
+  const cm2 = isProjected ? portfolio.projectedCm2 ?? null : portfolio.cm2Activity ?? null;
   const adSpend = isProjected ? (portfolio.metaSpend ?? (portfolio.metaBaseSpend ? Number((portfolio.metaBaseSpend * 1.18).toFixed(2)) : 0)) : (portfolio.actualMetaSpend ?? portfolio.metaSpend ?? 0);
   const metaBaseSpend = portfolio.metaBaseSpend;
   const metaGst = portfolio.metaGst;
-  const cm3 = isProjected ? (portfolio.projectedCm3 ?? (cm2 - adSpend)) : (portfolio.cm3Activity ?? (cm2 - adSpend));
+  const cm3 = isProjected ? portfolio.projectedCm3 ?? null : portfolio.cm3Activity ?? null;
   const ebitda = includeFixedExpenses
     ? (isProjected ? portfolio.projectedEbitda : portfolio.liveOperatingEbitda ?? portfolio.ebitda)
     : (isProjected ? portfolio.projectedCm3 : portfolio.cm3Activity ?? portfolio.cm3);
@@ -81,34 +87,33 @@ export default function SimpleProfitSteps({
   const steps = [
     {
       id: 1,
-      title: isProjected ? 'Step 1: Orders Placed → Delivered Sales' : 'Step 1: Orders Received (Shopify) → Net Sales',
+      title: isProjected ? 'Step 1: Orders Placed → Delivered Sales (ex-GST)' : 'Step 1: Orders Received (Shopify) → Net Sales (ex-GST)',
       shortLabel: 'Sales Money In',
-      amountLeft: isProjected ? deliveredRev : (portfolio.netSalesActivity || (placedGmv - (portfolio.rtoReturnsReversal || 0))),
-      amountLabel: isProjected ? 'Delivered Sales' : 'Net Sales Kept',
-      deduction: isProjected ? (placedGmv - deliveredRev) : (portfolio.rtoReturnsReversal || 0),
-      deductionLabel: isProjected ? 'Lost to RTO & Non-Delivery' : 'Lost to RTO Returns',
+      amountLeft: deliveredRev,
+      amountLabel: isProjected ? 'Delivered Sales after GST' : 'Net Sales after GST',
+      deduction: deliveredRev == null ? null : placedGmv - deliveredRev,
+      deductionLabel: isProjected ? 'Lost to RTO & Non-Delivery + GST on Sales' : 'Lost to RTO, Refunds + GST on Sales',
       tag: isProjected
         ? `${deliveryRate}% Delivery Rate`
-        : `${placedGmv > 0 ? (((portfolio.netSalesActivity || (placedGmv - (portfolio.rtoReturnsReversal || 0))) / placedGmv) * 100).toFixed(0) : 0}% Realized`,
+        : `${placedGmv > 0 && netSalesGross != null ? ((netSalesGross / placedGmv) * 100).toFixed(0) : 0}% Realized`,
       tagColor: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20',
       icon: TrendingUp,
       plainExplanation: isProjected
-        ? `Customers ordered ₹${Math.round(placedGmv).toLocaleString('en-IN')} worth of products. Based on model delivery rates (${deliveryRate}%), ₹${Math.round(deliveredRev).toLocaleString('en-IN')} is projected in delivered sales.`
-        : `Customers ordered ₹${Math.round(placedGmv).toLocaleString('en-IN')} worth of products on Shopify. Fulfillment records show ₹${Math.round(portfolio.rtoReturnsReversal || 0).toLocaleString('en-IN')} in RTO returns, leaving ₹${Math.round(portfolio.netSalesActivity || (placedGmv - (portfolio.rtoReturnsReversal || 0))).toLocaleString('en-IN')} in Net Sales (₹${Math.round(deliveredRev).toLocaleString('en-IN')} delivered + ₹${Math.round(inTransitGmv).toLocaleString('en-IN')} in transit).`,
+        ? `Customers ordered ${formatIndianCurrency(placedGmv)} worth of products. Based on model delivery rates (${deliveryRate}%), ${formatIndianCurrency(netSalesGross)} is projected in delivered sales, of which ${formatIndianCurrency(salesGst)} is GST collected for the government.`
+        : `Customers ordered ${formatIndianCurrency(placedGmv)} worth of products on Shopify. Fulfillment records show ${formatIndianCurrency(portfolio.rtoReturnsReversal || 0)} in RTO returns and ${formatIndianCurrency(portfolio.refundReversal || 0)} in refunds, leaving ${formatIndianCurrency(netSalesGross)} in Net Sales, of which ${formatIndianCurrency(salesGst)} is GST collected for the government.`,
       renderChart: () => (
         <Step1RevenueChart
           isProjected={isProjected}
           data={{
             grossPlacedGmv: placedGmv,
             grossSales: placedGmv,
-            outputGst: Object.hasOwn(portfolio, 'projectedOutputGst') ? portfolio.projectedOutputGst
-              : (portfolio.projectedDeliveredRevenue || deliveredRev) - deliveredRev,
-            rtoLeakage: Math.max(0, placedGmv - deliveredRev),
+            outputGst: salesGst,
+            rtoLeakage: netSalesGross == null ? null : Math.max(0, placedGmv - netSalesGross),
             rtoReturns: portfolio.rtoReturnsReversal || 0,
             inTransitGmv: inTransitGmv,
             inTransitOrders: inTransitOrders,
-            deliveredBaseRevenue: deliveredRev,
-            netSales: isProjected ? deliveredRev : (portfolio.netSalesActivity || (placedGmv - (portfolio.rtoReturnsReversal || 0)))
+            deliveredBaseRevenue: netSalesGross,
+            netSales: netSalesGross
           }}
         />
       )
@@ -121,7 +126,7 @@ export default function SimpleProfitSteps({
       amountLabel: 'Gross Profit Left',
       deduction: cogs + packaging,
       deductionLabel: 'Cost of Products & Boxes',
-      tag: `${(isProjected ? deliveredRev : (portfolio.netSalesActivity || placedGmv)) > 0 ? ((cm1 / (isProjected ? deliveredRev : (portfolio.netSalesActivity || placedGmv))) * 100).toFixed(0) : 0}% Gross Margin`,
+      tag: `${deliveredRev > 0 && cm1 != null ? ((cm1 / deliveredRev) * 100).toFixed(0) : 0}% Gross Margin`,
       tagColor: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
       icon: Package,
       plainExplanation: `Making the products cost ₹${Math.round(cogs).toLocaleString('en-IN')} (restocked RTO units credited back) and packaging boxes cost ₹${Math.round(packaging).toLocaleString('en-IN')}. After paying this, you have ₹${Math.round(cm1).toLocaleString('en-IN')} in Gross Profit left.`,
@@ -272,11 +277,12 @@ export default function SimpleProfitSteps({
       <div className="space-y-3">
         {steps.map((step) => {
           const isOpen = openStep === 'ALL' || openStep === step.id;
-          const deductionUnavailable = (step.id === 1 && (salesUnavailable || deliveredRevenueUnavailable || outcomeUnavailable))
+          const deductionUnavailable = step.deduction == null
+            || (step.id === 1 && (salesUnavailable || deliveredRevenueUnavailable || outcomeUnavailable))
             || (step.id === 2 && goodsCostUnavailable)
             || (step.id === 3 && (step.deduction == null || shippingUnavailable || feesUnavailable || salesUnavailable))
             || (step.id === 4 && adsUnavailable);
-          const amountUnavailable = outcomeUnavailable || deliveredRevenueUnavailable
+          const amountUnavailable = step.amountLeft == null || outcomeUnavailable || deliveredRevenueUnavailable
             || (step.id >= 2 && goodsCostUnavailable)
             || (step.id >= 3 && (shippingUnavailable || feesUnavailable || shipping == null || fees == null))
             || (step.id >= 4 && adsUnavailable)

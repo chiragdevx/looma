@@ -241,9 +241,14 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
     ? 0
     : (activePortfolio.orderEventCounts?.inTransitOrders ?? 0);
 
+  // Ex-GST revenue: output GST collected from customers is remitted, not earned
   const netBaseRevenue = isProjected
-    ? (activePortfolio.projectedBaseNetRevenue ?? 0)
-    : (activePortfolio.netSalesActivity ?? activePortfolio.deliveredRevenue ?? 0);
+    ? (activePortfolio.projectedBaseNetRevenue ?? null)
+    : (activePortfolio.netSalesExGst ?? null);
+  const salesGst = isProjected
+    ? (activePortfolio.projectedOutputGst ?? null)
+    : (activePortfolio.outputGstActivity ?? null);
+  const profitTotalsUnavailable = totalsUnavailable || salesGst == null;
 
   const cogs = isProjected 
     ? (activePortfolio.projectedCogs ?? pnlData?.kpiStrip?.projected?.projectedCogs ?? 0) 
@@ -253,9 +258,10 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
     ? (activePortfolio.portfolioProjectedPackaging ?? activePortfolio.projectedPackagingCost ?? activePortfolio.projectedPackaging ?? 0) 
     : (activePortfolio.grossPackagingActivity ?? activePortfolio.packagingCost ?? 0);
 
+  // Courier GST with a verified split is claimable input credit, so profit uses the ex-GST courier cost
   const shipping = isProjected 
-    ? (activePortfolio.projectedShippingFreight ?? pnlData?.kpiStrip?.projected?.projectedShippingFreight ?? 0) 
-    : (activePortfolio.actualLogistics ?? activePortfolio.shipping ?? pnlData?.kpiStrip?.actual?.actualLogistics ?? 0);
+    ? (activePortfolio.projectedShippingNetOfGst ?? activePortfolio.projectedShippingFreight ?? pnlData?.kpiStrip?.projected?.projectedShippingFreight ?? 0) 
+    : (activePortfolio.actualLogisticsNetOfGst ?? activePortfolio.actualLogistics ?? activePortfolio.shipping ?? pnlData?.kpiStrip?.actual?.actualLogistics ?? 0);
 
   const fees = isProjected 
     ? ((activePortfolio.projectedPgFees || 0) + (activePortfolio.projectedCheckoutFees || 0)) 
@@ -265,18 +271,19 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
     ? (activePortfolio.metaSpend ?? activePortfolio.totalSpendWithGst ?? pnlData?.kpiStrip?.projected?.projectedMetaSpend ?? pnlData?.kpiStrip?.metaSpend?.totalSpend ?? (pnlData?.kpiStrip?.metaSpend?.baseSpend ? Number((pnlData.kpiStrip.metaSpend.baseSpend * 1.18).toFixed(2)) : 0)) 
     : (activePortfolio.actualMetaSpend ?? activePortfolio.metaSpend ?? activePortfolio.totalSpendWithGst ?? pnlData?.kpiStrip?.actual?.actualMetaSpend ?? pnlData?.kpiStrip?.metaSpend?.totalSpend ?? 0);
 
-  const totalCosts = cogs + packaging + shipping + fees + adSpend + overheads;
+  const totalCosts = cogs + packaging + shipping + fees + adSpend + (salesGst ?? 0) + overheads;
 
+  // Profit comes from the server only; a missing figure stays unavailable instead of being rebuilt from partial costs
   const netProfit = isProjected 
     ? (includeFixedExpenses
-        ? (activePortfolio.projectedEbitda ?? pnlData?.kpiStrip?.projected?.projectedEbitda ?? (deliveredRevenue - totalCosts)) 
-        : (activePortfolio.projectedCm3 ?? (deliveredRevenue - totalCosts)))
+        ? (activePortfolio.projectedEbitda ?? pnlData?.kpiStrip?.projected?.projectedEbitda ?? null) 
+        : (activePortfolio.projectedCm3 ?? null))
     : (includeFixedExpenses
-        ? (activePortfolio.liveOperatingEbitda ?? (activePortfolio.ebitda != null ? activePortfolio.ebitda - rawOverheads : (netBaseRevenue - totalCosts)))
-        : (activePortfolio.cm3Activity ?? activePortfolio.cm3 ?? (netBaseRevenue - totalCosts)));
+        ? (activePortfolio.liveOperatingEbitda ?? activePortfolio.ebitda ?? null)
+        : (activePortfolio.cm3Activity ?? activePortfolio.cm3 ?? null));
 
   const salesForMargin = isProjected ? deliveredRevenue : placedGmv;
-  const margin = salesForMargin > 0 ? Number(((netProfit / salesForMargin) * 100).toFixed(1)) : null;
+  const margin = netProfit != null && salesForMargin > 0 ? Number(((netProfit / salesForMargin) * 100).toFixed(1)) : null;
 
   const deliveryRate = isProjected 
     ? (assumptions.blendedDeliveryRate ?? activePortfolio.portfolioProjectedDeliveryRate ?? activePortfolio.blendedDeliveryRate ?? pnlData?.kpiStrip?.deliveryRate?.value ?? null)
@@ -322,11 +329,11 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         'Product Cost (₹)': goodsCostUnavailable ? 'Not Available' : cogs + packaging,
         'Shipping Freight (₹)': shippingUnavailable ? 'Not Available' : shipping,
         'Marketing Spend (₹)': adsUnavailable ? 'Not Available' : adSpend,
-        'Net Profit (₹)': totalsUnavailable ? 'Not Available' : netProfit,
-        'Margin (%)': totalsUnavailable || margin == null ? 'Not Available' : `${margin}%`,
+        'Net Profit (₹)': profitTotalsUnavailable || netProfit == null ? 'Not Available' : netProfit,
+        'Margin (%)': profitTotalsUnavailable || margin == null ? 'Not Available' : `${margin}%`,
         'Delivery Rate (%)': deliveryRate == null ? 'Not Available' : `${deliveryRate}%`,
         'Fixed Overheads Mode': includeFixedExpenses ? 'Included in Net Profit' : 'Excluded from Net Profit',
-        'Health': totalsUnavailable || netProfit == null ? 'Not Available' : netProfit > 0 ? 'Profitable' : netProfit < 0 ? 'Losing Money' : 'Break Even'
+        'Health': profitTotalsUnavailable || netProfit == null ? 'Not Available' : netProfit > 0 ? 'Profitable' : netProfit < 0 ? 'Losing Money' : 'Break Even'
       });
     }
 
@@ -477,9 +484,10 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         shippingUnavailable={shippingUnavailable}
         verifiedCourierCharges={verifiedCourierCharges}
         adsUnavailable={adsUnavailable}
-        totalCosts={totalsUnavailable ? null : totalCosts}
-        netProfit={totalsUnavailable ? null : netProfit}
-        margin={totalsUnavailable ? null : margin}
+        totalCosts={profitTotalsUnavailable ? null : totalCosts}
+        netProfit={profitTotalsUnavailable ? null : netProfit}
+        margin={profitTotalsUnavailable || netProfit == null ? null : margin}
+        salesGst={salesGst}
         cogs={cogs}
         packaging={packaging}
         shipping={shipping}
@@ -503,12 +511,13 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         recordedShipping={recordedShipping}
         adSpend={adsUnavailable ? null : adSpend}
         fees={feesUnavailable ? null : fees}
+        salesGst={salesGst}
         overheads={overheads}
         rawOverheads={rawOverheads}
         overheadsByCategory={overheadsByCategory}
         overheadsBreakdown={overheadsBreakdown}
         includeFixedExpenses={includeFixedExpenses}
-        profit={totalsUnavailable ? null : netProfit}
+        profit={profitTotalsUnavailable ? null : netProfit}
         isProjected={isProjected}
       />
 
@@ -554,9 +563,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
 
       {/* 6. STATUTORY TAX (GST) NOTE (Isolated at Bottom) */}
       <DecoupledGstSection
-        outputGst={deliveredRevenueUnavailable || unverifiedOutcomeLines > 0
-          ? null : isProjected && hasLorrigo ? activePortfolio.projectedOutputGst ?? null
-          : reconData?.sales?.outputGst ?? ((activePortfolio.projectedDeliveredRevenue || deliveredRevenue) - deliveredRevenue)}
+        outputGst={deliveredRevenueUnavailable || unverifiedOutcomeLines > 0 ? null : salesGst}
         courierGst={shippingUnavailable || (!isProjected && pnlData?.liveActuals?.freightMetadata?.taxEvidenceIncomplete)
           ? null : hasLorrigo && isProjected ? activePortfolio.expectedFreightMetadata?.courierGst ?? null
           : activePortfolio.courierGst ?? activePortfolio.expectedFreightMetadata?.courierGst ?? 0}

@@ -143,10 +143,9 @@ console.log('====================================================\n');
     unresolvedLines: []
   };
   const fin = calculateUnifiedFinancials(mockGroup, 0.80);
-  // Total ITC = Courier GST (122.03) + PG GST (0) + Checkout GST (10000 * 0.0065 * 0.18 = 11.70) + Meta GST (1000 * 0.18 = 180) = 313.73
-  // Output GST = 8000 - (8000 / 1.05 = 7619.05) = 380.95
-  // Net GST Payable = max(0, 380.95 - 313.73) = 67.22
-  assert.strictEqual(fin.settled.totalItc, 313.73, 'Total ITC must strictly exclude COGS ITC');
+  // Total ITC = Courier GST (122.03) + PG GST (0) + Checkout GST (65 * 0.18 = 11.70) = 133.73
+  // Meta GST is part of the billed ad cost without verified statutory credit, so it is not ITC.
+  assert.strictEqual(fin.settled.totalItc, 133.73, 'Total ITC must strictly exclude COGS and Meta GST');
   console.log('✓ Test 10 Passed: No COGS ITC.');
 }
 
@@ -248,6 +247,23 @@ console.log('====================================================\n');
   assert.strictEqual(fin.settled.cogs, null, 'Realized COGS must be null when historical cost missing');
   assert.strictEqual(fin.settled.netPat, null, 'Net PAT must be null when historical cost missing');
   console.log('✓ Test 13 Passed: No current-cost fallback when historical effective cost missing.');
+}
+
+// 13b. Unknown payment fee rates never become zero fees
+{
+  const fin = calculateUnifiedFinancials({
+    product: { id: 'p1', name: 'P1', sku: 'S1', product_gst_slab: 0.05 },
+    paymentMode: 'Prepaid', placedOrders: 5, placedUnits: 5, placedGmv: 5000, eligiblePrepaidPlacedGmv: 5000,
+    deliveredOrders: 5, deliveredUnits: 5, deliveredGmv: 5000, rtoOrders: 0,
+    realizedCogs: 1000, hasMissingHistoricalCogs: false, missingCogsUnits: 0,
+    allocatedTotalShipping: 300, allocatedBaseShipping: 254.24, allocatedCourierGst: 45.76,
+    allocatedCheckoutFee: 0, allocatedPgFee: 0, hasUnknownFeeRate: true, baseAdSpend: 500, unresolvedLines: []
+  }, 1.0);
+  assert.notStrictEqual(fin.settled.cm1, null, 'CM1 does not depend on fees');
+  assert.strictEqual(fin.settled.basePgFees, null, 'Unknown PG fee must stay null');
+  assert.strictEqual(fin.settled.cm2, null, 'CM2 must be null when a fee rate is unknown');
+  assert.strictEqual(fin.settled.ebitda, null, 'EBITDA must be null when a fee rate is unknown');
+  console.log('✓ Test 13b Passed: Unknown fee rates keep CM2 and EBITDA unavailable.');
 }
 
 // 14. Product COD rate blocked below 50 terminal COD observations

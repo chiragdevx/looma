@@ -128,8 +128,8 @@ async function buildCanonicalIntelligenceData({
   }
   const cleanTenantId = tenantId.trim();
   const tenantFinConfig = await getTenantFinancialConfig(cleanTenantId);
-  const activePgFeeRate = tenantFinConfig.pgFeeRate ?? 0.02;
-  const activeCheckoutFeeRate = tenantFinConfig.magicCheckoutFeeRate ?? 0.0065;
+  const activePgFeeRate = tenantFinConfig.pgFeeRate ?? null;
+  const activeCheckoutFeeRate = tenantFinConfig.magicCheckoutFeeRate ?? null;
   const { cleanStart, cleanEnd, timezone } = resolveCanonicalDateRange({ preset, startDate, endDate, includeToday });
   const { prevStart, prevEnd } = getPreviousPeriodBounds(cleanStart, cleanEnd);
 
@@ -751,7 +751,7 @@ async function buildCanonicalIntelligenceData({
     cancellationRate: (placedOrders + cancelledOrdersCount) > 0 
       ? Number(((cancelledOrdersCount / (placedOrders + cancelledOrdersCount)) * 100).toFixed(1)) 
       : 0,
-    savedCourierFreight: Number((cancelledOrdersCount * 65).toFixed(2)),
+    savedCourierFreight: null,
     reasonBreakdown: cancelReasonCounts
   };
 
@@ -952,6 +952,8 @@ async function buildCanonicalIntelligenceData({
       codChargesCohort: 0,
       pgFees: 0,
       checkoutFees: 0,
+      refundReversal: 0,
+      prepRefunds: 0,
       attributedMetaBaseSpend: attrMeta.baseSpend,
       attributedMetaTotalSpend: attrMeta.totalSpend,
       landedCogsUnit: p.landed_cogs != null ? Number(p.landed_cogs) : null,
@@ -1125,6 +1127,7 @@ async function buildCanonicalIntelligenceData({
 
     // Calculate order totals across all lines
     let orderTotalGmv = 0;
+    let orderTotalRefund = 0;
     let orderTotalQty = 0;
     let orderTotalRecognizedCogs = 0;
     let orderTotalRecognizedPkg = 0;
@@ -1135,9 +1138,11 @@ async function buildCanonicalIntelligenceData({
       const sSku = orderFinancialKey(ord);
       const pf = productFinancialMap.get(sSku);
       const ordGmv = Number(ord.total_gmv) || 0;
+      const lineRefund = Math.min(ordGmv, Math.max(0, Number(ord.refunded_amount) || 0));
       const qty = (ord.quantity != null) ? Math.max(1, parseInt(ord.quantity, 10)) : 1;
 
       orderTotalGmv += ordGmv;
+      orderTotalRefund += lineRefund;
       orderTotalQty += qty;
 
       const skuVersions = costHistoryMap.get(sSku.startsWith('variant:') ? ord.product_id : normalizeSku(ord.sku)) || [];
@@ -1166,6 +1171,7 @@ async function buildCanonicalIntelligenceData({
         sSku,
         pf,
         ordGmv,
+        lineRefund,
         qty,
         isLineCogsConfigured,
         lineRecognizedCogs,
@@ -1184,6 +1190,8 @@ async function buildCanonicalIntelligenceData({
       if (pf) {
         pf.placedUnits += ld.qty;
         pf.placedGmv += ld.ordGmv;
+        pf.refundReversal += ld.lineRefund;
+        if (isPrepaid) pf.prepRefunds += ld.lineRefund;
         if (!ld.isLineCogsConfigured) {
           pf.hasMissingHistoricalCogs = true;
           pf.missingCogsOrders = (pf.missingCogsOrders || 0) + 1;
@@ -1243,29 +1251,30 @@ async function buildCanonicalIntelligenceData({
       const outcomes = verifyCommerceLineOutcomes(orderLines, matchedParcels);
       let verifiedDeliveredGmv = 0;
       for (const [index, line] of lineDetails.entries()) {
-        const { pf, qty, ordGmv, isLineCogsConfigured, lineRecognizedCogs } = line;
+        const { pf, qty, ordGmv, lineRefund, isLineCogsConfigured, lineRecognizedCogs } = line;
+        const realizedGmv = ordGmv - lineRefund;
         switch (outcomes[index]) {
           case 'DELIVERED':
             deliveredUnitsCount += qty;
-            grossDeliveredRevenue += ordGmv;
+            grossDeliveredRevenue += realizedGmv;
             realizedCogs += lineRecognizedCogs;
-            verifiedDeliveredGmv += ordGmv;
-            if (isPrepaid) prepaidDeliveredGmv += ordGmv;
-            else deliveredCodGross += ordGmv;
+            verifiedDeliveredGmv += realizedGmv;
+            if (isPrepaid) prepaidDeliveredGmv += realizedGmv;
+            else deliveredCodGross += realizedGmv;
             if (pf) {
               pf.deliveredOrders++;
               pf.deliveredUnits += qty;
-              pf.deliveredRevenue += ordGmv;
+              pf.deliveredRevenue += realizedGmv;
               pf.realizedCogs += lineRecognizedCogs;
               if (isPrepaid) {
                 pf.prepDeliveredOrders++;
                 pf.prepDeliveredUnits += qty;
-                pf.prepDeliveredRevenue += ordGmv;
-                pf.prepGmv = (pf.prepGmv || 0) + ordGmv;
+                pf.prepDeliveredRevenue += realizedGmv;
+                pf.prepGmv = (pf.prepGmv || 0) + realizedGmv;
               } else {
                 pf.codDeliveredOrders++;
                 pf.codDeliveredUnits += qty;
-                pf.codDeliveredRevenue += ordGmv;
+                pf.codDeliveredRevenue += realizedGmv;
               }
             }
             break;
@@ -1277,6 +1286,8 @@ async function buildCanonicalIntelligenceData({
               else {
                 pf.codRtoOrders++;
                 pf.rtoReturnsReversal = (pf.rtoReturnsReversal || 0) + ordGmv;
+                // The COD RTO reversal already removes the full line value
+                pf.refundReversal -= lineRefund;
               }
               if (isLineCogsConfigured) pf.rtoCogsReversal = (pf.rtoCogsReversal || 0) + lineRecognizedCogs;
             }
@@ -1340,39 +1351,41 @@ async function buildCanonicalIntelligenceData({
 
       // Order outcome tracking
       if (isOrderDelivered) {
+        const orderRealizedGmv = orderTotalGmv - orderTotalRefund;
         distinctDeliveredOrderIds.add(ordIdent);
         deliveredOrdersCount++;
         deliveredUnitsCount += orderTotalQty;
-        grossDeliveredRevenue += orderTotalGmv;
+        grossDeliveredRevenue += orderRealizedGmv;
         realizedCogs += orderTotalRecognizedCogs;
 
         if (isPrepaid) {
           prepaidDeliveredOrdersCount++;
-          prepaidDeliveredGmv += orderTotalGmv;
+          prepaidDeliveredGmv += orderRealizedGmv;
         } else {
           deliveredCodOrdersCount++;
-          deliveredCodGross += orderTotalGmv;
+          deliveredCodGross += orderRealizedGmv;
           deliveredCodDeductions += orderTotalDeductions;
-          const netCod = orderTotalDeductions > 0 ? Math.max(0, orderTotalGmv - orderTotalDeductions) : orderTotalGmv;
+          const netCod = orderTotalDeductions > 0 ? Math.max(0, orderRealizedGmv - orderTotalDeductions) : orderRealizedGmv;
           estimatedNetCodReceivable += netCod;
         }
 
         for (const ld of lineDetails) {
           const pf = ld.pf;
           if (pf) {
+            const lineRealizedGmv = ld.ordGmv - ld.lineRefund;
             pf.deliveredOrders++;
             pf.deliveredUnits += ld.qty;
-            pf.deliveredRevenue += ld.ordGmv;
-            pf.realizedCogs += ld.isLineCogsConfigured ? ld.lineRecognizedCogs : (ld.qty * (pf?.landedCogsUnit || 0));
+            pf.deliveredRevenue += lineRealizedGmv;
+            if (ld.isLineCogsConfigured) pf.realizedCogs += ld.lineRecognizedCogs;
             if (isPrepaid) {
               pf.prepDeliveredOrders++;
               pf.prepDeliveredUnits += ld.qty;
-              pf.prepDeliveredRevenue += ld.ordGmv;
-              pf.prepGmv = (pf.prepGmv || 0) + ld.ordGmv;
+              pf.prepDeliveredRevenue += lineRealizedGmv;
+              pf.prepGmv = (pf.prepGmv || 0) + lineRealizedGmv;
             } else {
               pf.codDeliveredOrders++;
               pf.codDeliveredUnits += ld.qty;
-              pf.codDeliveredRevenue += ld.ordGmv;
+              pf.codDeliveredRevenue += lineRealizedGmv;
             }
           }
         }
@@ -1393,6 +1406,7 @@ async function buildCanonicalIntelligenceData({
             // Prepaid orders are collected upfront and reshipped upon RTO; genuine cancellations are tracked via Shopify refunds.
             if (!isPrepaid) {
               pf.rtoReturnsReversal = (pf.rtoReturnsReversal || 0) + ld.ordGmv;
+              pf.refundReversal -= ld.lineRefund;
             }
             if (ld.isLineCogsConfigured) {
               pf.rtoCogsReversal = (pf.rtoCogsReversal || 0) + ld.lineRecognizedCogs;
@@ -1666,6 +1680,7 @@ async function buildCanonicalIntelligenceData({
   let portfolioProjectedCogs = 0;
   let portfolioProjectedPackaging = 0;
   let portfolioProjectedShipping = 0;
+  let portfolioProjectedShippingNet = 0;
   let portfolioProjectedForward = 0;
   let portfolioProjectedRto = 0;
   let portfolioProjectedCourierGst = 0;
@@ -1690,10 +1705,14 @@ async function buildCanonicalIntelligenceData({
     productKey: orderFinancialKey,
     historicalRates: providerHistory?.historicalSamples ? logisticsHierarchyIndex : new Map()
   }) : null;
-  const tenantOverallAvgCost = tenantOverallLogistics?.effectiveRate || 66.62;
-  const tenantOverallAvgForward = tenantOverallLogistics?.avgForwardFreight || 55.00;
-  const tenantOverallAvgRto = tenantOverallLogistics?.avgRtoFreight || 1.45;
-  const tenantOverallAvgGst = tenantOverallLogistics?.avgGstDeducted || 10.17;
+  const hasTenantLogistics = Boolean(tenantOverallLogistics && tenantOverallLogistics.sampleSize > 0);
+  const tenantOverallAvgCost = hasTenantLogistics ? tenantOverallLogistics.effectiveRate ?? null : null;
+  const tenantOverallAvgForward = hasTenantLogistics ? tenantOverallLogistics.avgForwardFreight ?? null : null;
+  const tenantOverallAvgRto = hasTenantLogistics ? tenantOverallLogistics.avgRtoFreight ?? null : null;
+  const tenantOverallAvgGst = hasTenantLogistics ? tenantOverallLogistics.avgGstDeducted ?? null : null;
+  if (tenantOverallAvgCost != null) {
+    preDispatchLeakage.savedCourierFreight = Number((preDispatchLeakage.cancelledOrders * tenantOverallAvgCost).toFixed(2));
+  }
   const tenantOverallAvgWeight = (tenantOverallLogistics?.totalWeightDiscrepancies && tenantOverallLogistics.sampleSize > 0)
     ? Number((tenantOverallLogistics.totalWeightDiscrepancies / tenantOverallLogistics.sampleSize).toFixed(2))
     : 0;
@@ -1706,26 +1725,33 @@ async function buildCanonicalIntelligenceData({
     // Magic Checkout fee = Total Placed GMV × configured checkout fee rate
     const skuCheckoutRate = pf.product?.magic_checkout_fee_rate ?? activeCheckoutFeeRate;
     const skuPgRate = pf.product?.pg_fee_rate ?? activePgFeeRate;
-    pf.checkoutFees = pf.placedGmv > 0 ? Number((pf.placedGmv * skuCheckoutRate).toFixed(2)) : 0;
+    // Magic Checkout fee = Total Placed GMV × configured rate; unknown rates stay unknown
+    pf.checkoutFees = pf.placedGmv <= 0 ? 0 : skuCheckoutRate == null ? null : Number((pf.placedGmv * skuCheckoutRate).toFixed(2));
     // Payment Gateway fee = Eligible Prepaid Placed GMV × configured PG fee rate
-    pf.pgFees = (pf.prepPlacedGmv || 0) > 0 ? Number(((pf.prepPlacedGmv || 0) * skuPgRate).toFixed(2)) : 0;
+    pf.pgFees = (pf.prepPlacedGmv || 0) <= 0 ? 0 : skuPgRate == null ? null : Number((pf.prepPlacedGmv * skuPgRate).toFixed(2));
+    const feesKnown = pf.pgFees != null && pf.checkoutFees != null;
+    const feeTaxRate = tenantFinConfig.defaultPgTaxRate ?? 0.18;
 
     const isGstConfigured = pf.productGstSlab !== null && pf.productGstSlab !== undefined && !isNaN(Number(pf.productGstSlab));
     const gstSlab = isGstConfigured ? Number(pf.productGstSlab) : null;
     const baseNetRev = (isGstConfigured && pf.deliveredRevenue > 0) ? Number((pf.deliveredRevenue / (1 + gstSlab)).toFixed(2)) : (isGstConfigured ? 0 : null);
     const outputGst = (isGstConfigured && pf.deliveredRevenue > 0) ? Number((pf.deliveredRevenue - (baseNetRev || 0)).toFixed(2)) : (isGstConfigured ? 0 : null);
+    // Meta GST stays in the billed ad cost; it is not a verified statutory credit
     const itcShipping = pf.courierGst;
-    const itcPg = Number((pf.pgFees * 0.18).toFixed(2));
-    const itcCheckout = Number((pf.checkoutFees * 0.18).toFixed(2));
-    const itcMeta = Number((pf.attributedMetaBaseSpend * 0.18).toFixed(2));
-    const totalItc = Number((itcShipping + itcPg + itcCheckout + itcMeta).toFixed(2));
+    const itcPg = feesKnown ? Number((pf.pgFees * feeTaxRate).toFixed(2)) : 0;
+    const itcCheckout = feesKnown ? Number((pf.checkoutFees * feeTaxRate).toFixed(2)) : 0;
+    const totalItc = Number((itcShipping + itcPg + itcCheckout).toFixed(2));
     const netGst = isGstConfigured ? Number(Math.max(0, (outputGst || 0) - totalItc).toFixed(2)) : null;
 
-    const totalExp = pf.realizedCogs + pf.baseShippingFreight + pf.pgFees + pf.checkoutFees + pf.attributedMetaBaseSpend + (netGst || 0);
+    const settledPackaging = pf.hasMissingHistoricalPackaging ? null : Number((pf.grossPackagingActivity || 0).toFixed(2));
     const isFullyConfigured = pf.isConfigured && isGstConfigured;
-    const netPat = isFullyConfigured
-      ? Number(((baseNetRev || 0) - (pf.realizedCogs + pf.baseShippingFreight + pf.pgFees + pf.checkoutFees + pf.attributedMetaBaseSpend + (netGst || 0))).toFixed(2))
+    // Ex-GST profit on delivered sales: output GST and claimable input GST are pass-through,
+    // so net GST payable is not deducted again.
+    const settledCostsKnown = isFullyConfigured && feesKnown && !pf.hasMissingHistoricalCogs && settledPackaging != null;
+    const totalExp = settledCostsKnown
+      ? pf.realizedCogs + settledPackaging + pf.baseShippingFreight + pf.pgFees + pf.checkoutFees + pf.attributedMetaTotalSpend
       : null;
+    const netPat = settledCostsKnown ? Number(((baseNetRev || 0) - totalExp).toFixed(2)) : null;
     const patMargin = (isFullyConfigured && pf.deliveredRevenue > 0 && netPat !== null) ? Number(((netPat / pf.deliveredRevenue) * 100).toFixed(1)) : null;
     const roi = (isFullyConfigured && totalExp > 0 && netPat !== null) ? Number(((netPat / totalExp) * 100).toFixed(1)) : null;
 
@@ -1857,7 +1883,7 @@ async function buildCanonicalIntelligenceData({
     // 1. COD Delivery Rate Resolution:
     // If a product cohort is immature (< 10 terminal orders, or <= 20% rate while orders are active in transit),
     // fall back to the mature benchmark rather than crashing to an artificial 0% delivery rate.
-    const codFallbackRate = tenantFallbacks?.codFallback ? Number((tenantFallbacks.codFallback * 100).toFixed(1)) : 70.0;
+    const codFallbackRate = tenantFallbacks?.codFallback != null ? Number((tenantFallbacks.codFallback * 100).toFixed(1)) : null;
     const matureCodBenchmark = (canonicalBlendedRate !== null && canonicalBlendedRate > 20)
       ? canonicalBlendedRate
       : codFallbackRate;
@@ -1871,7 +1897,7 @@ async function buildCanonicalIntelligenceData({
     // Prepaid orders have cash collected 100% upfront at checkout. Reshipped on RTO; genuine cancellations reflect in Shopify refunds.
     // Therefore, Prepaid placed GMV realizes at 100% (minus actual refunds recorded in window):
     const expPrepDeliveredRev = pf.prepPlacedGmv > 0
-      ? Number(pf.prepPlacedGmv.toFixed(2))
+      ? Number((pf.prepPlacedGmv - pf.prepRefunds).toFixed(2))
       : 0;
 
     // 3. COD Revenue Realization:
@@ -1882,43 +1908,41 @@ async function buildCanonicalIntelligenceData({
       prepaidUnits: pf.prepPlacedUnits, orders: pf.shopifyOrders
     }) : null;
     const expCodDeliveredRev = mixedSources ? scopedProjection.codRevenue : pf.codPlacedGmv > 0
-      ? Number((pf.codPlacedGmv * (codRateToUse / 100)).toFixed(2))
+      ? (codRateToUse == null ? null : Number((pf.codPlacedGmv * (codRateToUse / 100)).toFixed(2)))
       : 0;
 
     const projDeliveredRevenue = expCodDeliveredRev == null ? null : (pf.placedGmv > 0)
       ? Number((expCodDeliveredRev + expPrepDeliveredRev).toFixed(2))
       : 0;
 
-    const effGstSlab = isGstConfigured ? Number(pf.productGstSlab) : 0.05;
-    // Option B (Tax-Inclusive / Gross Cash Revenue): Keep customer-paid Shopify GMV without deducting 5% product sales tax
-    const productGstAmount = projDeliveredRevenue == null || (mixedSources && projDeliveredRevenue > 0 && !isGstConfigured) ? null
-      : projDeliveredRevenue > 0 && isGstConfigured
-        ? Number((projDeliveredRevenue - (projDeliveredRevenue / (1 + effGstSlab))).toFixed(2))
-        : 0;
-    const projBaseNetRevenue = projDeliveredRevenue;
+    // Ex-GST revenue: output GST collected from customers is remitted, not earned
+    const productGstAmount = projDeliveredRevenue == null ? null
+      : projDeliveredRevenue === 0 ? 0
+      : isGstConfigured ? Number((projDeliveredRevenue - (projDeliveredRevenue / (1 + Number(pf.productGstSlab)))).toFixed(2))
+      : null;
+    const projBaseNetRevenue = productGstAmount == null ? null : Number((projDeliveredRevenue - productGstAmount).toFixed(2));
 
-    const prepRateToUse = prepaidMetrics?.canonicalDeliveryRate ?? canonicalBlendedRate ?? 95.0;
-    const expCodUnits = pf.codPlacedUnits * (codRateToUse / 100);
-    const expPrepUnits = pf.prepPlacedUnits * (prepRateToUse / 100);
-    const expDelUnits = mixedSources ? scopedProjection.deliveredUnits : Number((expCodUnits + expPrepUnits).toFixed(1));
+    const prepRateToUse = prepaidMetrics?.canonicalDeliveryRate ?? canonicalBlendedRate ?? null;
+    const expCodUnits = pf.codPlacedUnits === 0 ? 0 : codRateToUse == null ? null : pf.codPlacedUnits * (codRateToUse / 100);
+    const expPrepUnits = pf.prepPlacedUnits === 0 ? 0 : prepRateToUse == null ? null : pf.prepPlacedUnits * (prepRateToUse / 100);
+    const expDelUnits = mixedSources ? scopedProjection.deliveredUnits
+      : (expCodUnits == null || expPrepUnits == null ? null : Number((expCodUnits + expPrepUnits).toFixed(1)));
 
     const isCogsConfigured = pf.landedCogsUnit !== null && pf.landedCogsUnit !== undefined && !isNaN(Number(pf.landedCogsUnit));
-    const unitCogs = isCogsConfigured ? Number(pf.landedCogsUnit) : 0;
-    const projCogs = isCogsConfigured && expDelUnits != null
-      ? Number((expDelUnits * unitCogs).toFixed(2))
+    const projCogs = pf.placedUnits === 0 ? 0
+      : isCogsConfigured && expDelUnits != null ? Number((expDelUnits * Number(pf.landedCogsUnit)).toFixed(2))
       : null;
 
     const isPkgConfigured = pf.packagingCostUnit !== null && pf.packagingCostUnit !== undefined && !isNaN(Number(pf.packagingCostUnit));
-    const unitPkg = isPkgConfigured ? Number(pf.packagingCostUnit) : 0;
     // Packaging Cost = ALL Placed Units × Packaging Cost/Unit (100% burned, even on RTO — no reversal)
-    const projPackaging = mixedSources
+    const projPackaging = pf.placedUnits === 0 ? 0 : mixedSources
       ? pf.hasMissingHistoricalPackaging ? null : Number((pf.grossPackagingActivity ?? 0).toFixed(2))
       : isPkgConfigured
-      ? Number((pf.placedUnits * unitPkg).toFixed(2))
-      : 0;
+      ? Number((pf.placedUnits * Number(pf.packagingCostUnit)).toFixed(2))
+      : null;
 
-    const projCm1 = isFullyConfigured && projDeliveredRevenue != null && expDelUnits != null && projPackaging != null
-      ? Number(((projBaseNetRevenue || 0) - ((projCogs || 0) + (projPackaging || 0))).toFixed(2))
+    const projCm1 = isFullyConfigured && projBaseNetRevenue != null && projCogs != null && projPackaging != null
+      ? Number((projBaseNetRevenue - (projCogs + projPackaging)).toFixed(2))
       : null;
 
     // Canonical Projected Freight: Historical Average Shipping Cost per SKU (All-in: Forward + RTO + Weight + COD + GST)
@@ -1940,8 +1964,8 @@ async function buildCanonicalIntelligenceData({
     const skuOrders = pf.shopifyOrders || 0;
     const projShippingFreight = skuOrders === 0 ? 0 : mixedSources
       ? orderFreightProjection.products.get(productKey) ?? null
-      : Number((skuOrders * skuAvgShippingCost).toFixed(2));
-    const projectComponent = amount => mixedSources && skuOrders > 0 ? null : Number((skuOrders * amount).toFixed(2));
+      : skuAvgShippingCost == null ? null : Number((skuOrders * skuAvgShippingCost).toFixed(2));
+    const projectComponent = amount => skuOrders === 0 ? 0 : mixedSources || amount == null ? null : Number((skuOrders * amount).toFixed(2));
     const projForwardFreight = projectComponent(skuAvgForward);
     const projRtoFreight = projectComponent(skuAvgRto);
     const projCourierGst = projectComponent(skuAvgGst);
@@ -1950,17 +1974,22 @@ async function buildCanonicalIntelligenceData({
 
     const finalDelProb = (canonicalBlendedRate !== null && canonicalBlendedRate !== undefined)
       ? Math.max(0, Math.min(1, Number(canonicalBlendedRate) / 100))
-      : 0.80;
-    const finalRtoProb = 1 - finalDelProb;
-    const expDeliveredOrders = mixedSources ? scopedProjection.deliveredOrders : pf.shopifyOrders > 0 ? Math.round(pf.shopifyOrders * finalDelProb) : 0;
-    const expRtoOrders = mixedSources ? scopedProjection.rtoOrders : pf.shopifyOrders > 0 ? Math.max(0, pf.shopifyOrders - expDeliveredOrders) : 0;
+      : null;
+    const expDeliveredOrders = mixedSources ? scopedProjection.deliveredOrders : pf.shopifyOrders === 0 ? 0
+      : finalDelProb == null ? null : Math.round(pf.shopifyOrders * finalDelProb);
+    const expRtoOrders = mixedSources ? scopedProjection.rtoOrders : pf.shopifyOrders === 0 ? 0
+      : expDeliveredOrders == null ? null : Math.max(0, pf.shopifyOrders - expDeliveredOrders);
 
     const forecastPgRate = mixedSources ? pf.product?.pg_fee_rate ?? savedFeeRates.pgFeeRate : skuPgRate;
     const forecastCheckoutRate = mixedSources ? pf.product?.magic_checkout_fee_rate ?? savedFeeRates.magicCheckoutFeeRate : skuCheckoutRate;
     const projPgFees = pf.prepPlacedGmv <= 0 ? 0 : forecastPgRate == null ? null : Number((pf.prepPlacedGmv * forecastPgRate).toFixed(2));
-    const projCheckoutFees = pf.codPlacedGmv <= 0 ? 0 : forecastCheckoutRate == null ? null : Number((pf.codPlacedGmv * forecastCheckoutRate).toFixed(2));
-    const projLogisticsAndFees = [projShippingFreight, projPgFees, projCheckoutFees].every(Number.isFinite)
-      ? Number((projShippingFreight + projPgFees + projCheckoutFees).toFixed(2)) : null;
+    // Same basis as the settled fee: checkout fee on all placed GMV
+    const projCheckoutFees = pf.placedGmv <= 0 ? 0 : forecastCheckoutRate == null ? null : Number((pf.placedGmv * forecastCheckoutRate).toFixed(2));
+    // Courier GST is claimable input credit when the historical split is known; otherwise the billed amount is the cost
+    const projShippingNetOfGst = projShippingFreight == null ? null
+      : projCourierGst != null ? Number((projShippingFreight - projCourierGst).toFixed(2)) : projShippingFreight;
+    const projLogisticsAndFees = [projShippingNetOfGst, projPgFees, projCheckoutFees].every(Number.isFinite)
+      ? Number((projShippingNetOfGst + projPgFees + projCheckoutFees).toFixed(2)) : null;
 
     const projCm2 = projCm1 !== null && projLogisticsAndFees !== null
       ? Number((projCm1 - projLogisticsAndFees).toFixed(2))
@@ -1977,7 +2006,7 @@ async function buildCanonicalIntelligenceData({
       ? Number(((projEbitda / projDeliveredRevenue) * 100).toFixed(1))
       : null;
 
-    const totalProjExp = (projCogs || 0) + (projPackaging || 0) + projLogisticsAndFees + projMetaSpend + skuDirectOverheads;
+    const totalProjExp = projEbitda === null ? null : projCogs + projPackaging + projLogisticsAndFees + projMetaSpend + skuDirectOverheads;
     const projRoi = (totalProjExp > 0 && projEbitda !== null)
       ? Number(((projEbitda / totalProjExp) * 100).toFixed(1))
       : null;
@@ -1989,11 +2018,12 @@ async function buildCanonicalIntelligenceData({
     if (projCogs !== null) portfolioProjectedCogs += projCogs;
     if (projPackaging !== null) portfolioProjectedPackaging += projPackaging;
     portfolioProjectedShipping += projShippingFreight ?? 0;
-    portfolioProjectedForward += projForwardFreight;
-    portfolioProjectedRto += projRtoFreight;
-    portfolioProjectedCourierGst += projCourierGst;
-    portfolioProjectedWeightDiscrepancy += projWeightDiscrepancy;
-    portfolioProjectedCod += projCodCharges;
+    portfolioProjectedShippingNet += projShippingNetOfGst ?? 0;
+    portfolioProjectedForward += projForwardFreight ?? 0;
+    portfolioProjectedRto += projRtoFreight ?? 0;
+    portfolioProjectedCourierGst += projCourierGst ?? 0;
+    portfolioProjectedWeightDiscrepancy += projWeightDiscrepancy ?? 0;
+    portfolioProjectedCod += projCodCharges ?? 0;
     portfolioProjectedPgFees += projPgFees ?? 0;
     portfolioProjectedCheckoutFees += projCheckoutFees ?? 0;
 
@@ -2036,6 +2066,7 @@ async function buildCanonicalIntelligenceData({
       projectedCm1: projCm1,
       cm1: projCm1,
       projectedShippingFreight: projShippingFreight,
+      projectedShippingNetOfGst: projShippingNetOfGst,
       shipping: projShippingFreight,
       projectedForwardFreight: projForwardFreight,
       projectedRtoFreight: projRtoFreight,
@@ -2114,26 +2145,36 @@ async function buildCanonicalIntelligenceData({
     const rtoReturnsReversal = Number((pf.rtoReturnsReversal || 0).toFixed(2));
     const deliveredRevenue = Number((pf.deliveredRevenue || 0).toFixed(2));
     const inTransitGmv = Number(((pf.inTransitGmv || 0) + (pf.ndrGmv || 0) + (pf.awaitingGmv || 0)).toFixed(2));
-    // Sales occurs when order is received (Shopify Sales). Net Sales reflects Sales minus RTO Returns:
-    const netSalesActivity = Number((grossSalesActivity - rtoReturnsReversal).toFixed(2));
-    const actualNetRevenue = grossSalesActivity;
-    const grossCogsActivity = Number((pf.grossCogsActivity || 0).toFixed(2));
+    // Sales occurs when order is received (Shopify Sales). Net Sales = Sales − RTO returns − customer refunds:
+    const refundReversal = Number((pf.refundReversal || 0).toFixed(2));
+    const netSalesActivity = Number((grossSalesActivity - rtoReturnsReversal - refundReversal).toFixed(2));
+    const actualNetRevenue = netSalesActivity;
+    // Ex-GST net sales: output GST collected from customers is remitted, not earned
+    const outputGstActivity = netSalesActivity === 0 ? 0
+      : isGstConfigured ? Number((netSalesActivity - (netSalesActivity / (1 + gstSlab))).toFixed(2)) : null;
+    const netSalesExGst = outputGstActivity == null ? null : Number((netSalesActivity - outputGstActivity).toFixed(2));
+    const grossCogsActivity = pf.hasMissingHistoricalCogs ? null : Number((pf.grossCogsActivity || 0).toFixed(2));
     const rtoCogsReversal = Number((pf.rtoCogsReversal || 0).toFixed(2));
     // Net COGS reflects units placed minus units restocked from RTO returns:
-    const netCogsActivity = Number((grossCogsActivity - rtoCogsReversal).toFixed(2));
+    const netCogsActivity = grossCogsActivity == null ? null : Number((grossCogsActivity - rtoCogsReversal).toFixed(2));
     const actualCogs = netCogsActivity;
     // Packaging is 100% burned on ALL shipped orders (even RTO) — no reversal
-    const grossPackagingActual = Number((pf.grossPackagingActivity || 0).toFixed(2));
-    const cm1Activity = Number((netSalesActivity - netCogsActivity - grossPackagingActual).toFixed(2));
+    const grossPackagingActual = pf.hasMissingHistoricalPackaging ? null : Number((pf.grossPackagingActivity || 0).toFixed(2));
+    const cm1Activity = netSalesExGst == null || netCogsActivity == null || grossPackagingActual == null ? null
+      : Number((netSalesExGst - netCogsActivity - grossPackagingActual).toFixed(2));
     const laLogistics = Number(pf.shippingFreight.toFixed(2));
-    const laPgFees = Number(pf.pgFees.toFixed(2));
-    const laCheckoutFees = Number(pf.checkoutFees.toFixed(2));
-    const cm2Activity = Number((cm1Activity - laLogistics - laPgFees - laCheckoutFees).toFixed(2));
+    // Verified courier GST is claimable input credit; without a verified split the billed amount is the cost
+    const laLogisticsNetOfGst = pf.shiprocketTaxIncomplete ? laLogistics : Number((pf.baseShippingFreight || 0).toFixed(2));
+    const laPgFees = pf.pgFees == null ? null : Number(pf.pgFees.toFixed(2));
+    const laCheckoutFees = pf.checkoutFees == null ? null : Number(pf.checkoutFees.toFixed(2));
+    const cm2Activity = cm1Activity == null || laPgFees == null || laCheckoutFees == null ? null
+      : Number((cm1Activity - laLogisticsNetOfGst - laPgFees - laCheckoutFees).toFixed(2));
     const laAdSpend = Number((pf.attributedMetaTotalSpend ?? (pf.attributedMetaBaseSpend * 1.18)).toFixed(2));
-    const cm3Activity = Number((cm2Activity - laAdSpend).toFixed(2));
-    const liveOperatingEbitda = Number((cm3Activity - skuDirectOverheads).toFixed(2));
-    const liveOperatingMargin = netSalesActivity > 0 ? Number(((liveOperatingEbitda / netSalesActivity) * 100).toFixed(1)) : null;
-    const totalLaExp = Number((netCogsActivity + grossPackagingActual + laLogistics + laPgFees + laCheckoutFees + laAdSpend + skuDirectOverheads).toFixed(2));
+    const cm3Activity = cm2Activity == null ? null : Number((cm2Activity - laAdSpend).toFixed(2));
+    const liveOperatingEbitda = cm3Activity == null ? null : Number((cm3Activity - skuDirectOverheads).toFixed(2));
+    const liveOperatingMargin = liveOperatingEbitda != null && netSalesActivity > 0 ? Number(((liveOperatingEbitda / netSalesActivity) * 100).toFixed(1)) : null;
+    const totalLaExp = liveOperatingEbitda == null ? null
+      : Number((netCogsActivity + grossPackagingActual + laLogisticsNetOfGst + laPgFees + laCheckoutFees + laAdSpend + skuDirectOverheads).toFixed(2));
     const liveOperatingRoi = totalLaExp > 0 ? Number(((liveOperatingEbitda / totalLaExp) * 100).toFixed(1)) : null;
 
     liveActualsProductLeaderboard.push({
@@ -2153,11 +2194,14 @@ async function buildCanonicalIntelligenceData({
       refundEvents: 0,
       grossSalesActivity,
       rtoReturnsReversal,
+      refundReversal,
       deliveredRevenue,
       inTransitGmv,
       awaitingOrders: pf.awaitingOrders || 0,
       netSalesActivity,
       actualNetRevenue,
+      outputGstActivity,
+      netSalesExGst,
       grossCogsActivity,
       rtoCogsReversal,
       netCogsActivity,
@@ -2168,6 +2212,7 @@ async function buildCanonicalIntelligenceData({
       cm1: cm1Activity,
       logistics: laLogistics,
       actualLogistics: laLogistics,
+      actualLogisticsNetOfGst: laLogisticsNetOfGst,
       shipping: laLogistics,
       shippingFreight: laLogistics,
       forwardFreight: pf.forwardFreightCohort || 0,
@@ -2212,7 +2257,7 @@ async function buildCanonicalIntelligenceData({
       missingCogsAmount: pf.missingCogsAmount || 0,
       hasMissingPackaging: pf.hasMissingHistoricalPackaging || false,
       missingPackagingOrders: pf.missingPackagingOrders || 0,
-      status: (liveOperatingEbitda > 0 ? 'Profitable' : (liveOperatingEbitda < 0 ? 'Loss Making' : 'Break Even'))
+      status: liveOperatingEbitda == null ? 'Configuration Required' : (liveOperatingEbitda > 0 ? 'Profitable' : (liveOperatingEbitda < 0 ? 'Loss Making' : 'Break Even'))
     });
   }
 
@@ -2221,31 +2266,53 @@ async function buildCanonicalIntelligenceData({
   const portfolioDeliveredRevenue = Number(grossDeliveredRevenue.toFixed(2));
   let portfolioBaseNetRevenue = 0;
   let portfolioOutputGst = 0;
+  let portfolioGstComplete = true;
+  let portfolioCogsComplete = true;
   for (const pf of productFinancialMap.values()) {
-    if (pf.deliveredRevenue > 0 && pf.productGstSlab !== null && pf.productGstSlab !== undefined && !isNaN(Number(pf.productGstSlab))) {
+    if (pf.deliveredUnits > 0 && pf.hasMissingHistoricalCogs) portfolioCogsComplete = false;
+    if (!(pf.deliveredRevenue > 0)) continue;
+    if (pf.productGstSlab !== null && pf.productGstSlab !== undefined && !isNaN(Number(pf.productGstSlab))) {
       const slab = Number(pf.productGstSlab);
       const bNet = Number((pf.deliveredRevenue / (1 + slab)).toFixed(2));
       portfolioBaseNetRevenue += bNet;
       portfolioOutputGst += Number((pf.deliveredRevenue - bNet).toFixed(2));
+    } else {
+      portfolioGstComplete = false;
     }
   }
-  portfolioBaseNetRevenue = Number(portfolioBaseNetRevenue.toFixed(2));
-  portfolioOutputGst = Number(portfolioOutputGst.toFixed(2));
+  // Delivered revenue outside the catalog has no GST slab either
+  const catalogDeliveredRevenue = [...productFinancialMap.values()].reduce((sum, pf) => sum + (pf.deliveredRevenue || 0), 0);
+  if (Math.abs(catalogDeliveredRevenue - grossDeliveredRevenue) > 0.5) portfolioGstComplete = false;
+  portfolioBaseNetRevenue = portfolioGstComplete ? Number(portfolioBaseNetRevenue.toFixed(2)) : null;
+  portfolioOutputGst = portfolioGstComplete ? Number(portfolioOutputGst.toFixed(2)) : null;
 
   // Portfolio total ad spend incorporates ALL raw base spend (attributed + unallocated + conflict)
   const portfolioMetaBaseSpend = Number(rawMetaBaseSpend.toFixed(2));
   const portfolioMetaTotalSpend = Number((portfolioMetaBaseSpend * 1.18).toFixed(2));
   const portfolioMetaGst = Number((portfolioMetaBaseSpend * 0.18).toFixed(2));
-  const portfolioRealizedCogs = Number(realizedCogs.toFixed(2));
-  const portfolioPgFees = Number((prepaidCashCollected * activePgFeeRate).toFixed(2));
-  const portfolioCheckoutFees = Number((grossPlacedGmv * activeCheckoutFeeRate).toFixed(2));
+  const portfolioRealizedCogs = portfolioCogsComplete ? Number(realizedCogs.toFixed(2)) : null;
+  // Portfolio fees reconcile to product rows (product rate, else workspace rate) when the catalog covers all placed GMV
+  const financialRows = [...productFinancialMap.values()];
+  const catalogCoversPlacedGmv = Math.abs(financialRows.reduce((sum, pf) => sum + (pf.placedGmv || 0), 0) - grossPlacedGmv) <= 0.5;
+  const sumProductFees = field => financialRows.some(pf => pf[field] == null) ? null
+    : Number(financialRows.reduce((sum, pf) => sum + pf[field], 0).toFixed(2));
+  const portfolioPgFees = prepaidCashCollected <= 0 ? 0
+    : catalogCoversPlacedGmv ? sumProductFees('pgFees')
+    : activePgFeeRate == null ? null : Number((prepaidCashCollected * activePgFeeRate).toFixed(2));
+  const portfolioCheckoutFees = grossPlacedGmv <= 0 ? 0
+    : catalogCoversPlacedGmv ? sumProductFees('checkoutFees')
+    : activeCheckoutFeeRate == null ? null : Number((grossPlacedGmv * activeCheckoutFeeRate).toFixed(2));
+  const portfolioFeeTaxRate = tenantFinConfig.defaultPgTaxRate ?? 0.18;
 
+  // Meta GST stays in the billed ad cost; it is not a verified statutory credit
   const portfolioItcShipping = courierGstCohort;
-  const portfolioItcPg = Number((portfolioPgFees * 0.18).toFixed(2));
-  const portfolioItcCheckout = Number((portfolioCheckoutFees * 0.18).toFixed(2));
-  const portfolioItcMeta = Number((portfolioMetaBaseSpend * 0.18).toFixed(2));
-  const portfolioTotalItc = Number((portfolioItcShipping + portfolioItcPg + portfolioItcCheckout + portfolioItcMeta + portfolioOperatingItc).toFixed(2));
-  const portfolioNetGstPayable = Number(Math.max(0, portfolioOutputGst - portfolioTotalItc).toFixed(2));
+  const portfolioItcPg = Number(((portfolioPgFees ?? 0) * portfolioFeeTaxRate).toFixed(2));
+  const portfolioItcCheckout = Number(((portfolioCheckoutFees ?? 0) * portfolioFeeTaxRate).toFixed(2));
+  const portfolioTotalItc = Number((portfolioItcShipping + portfolioItcPg + portfolioItcCheckout + portfolioOperatingItc).toFixed(2));
+  const portfolioNetGstPayable = portfolioOutputGst == null || portfolioPgFees == null || portfolioCheckoutFees == null ? null
+    : Number(Math.max(0, portfolioOutputGst - portfolioTotalItc).toFixed(2));
+  const portfolioPackaging = [...productFinancialMap.values()].some(pf => pf.placedUnits > 0 && pf.hasMissingHistoricalPackaging) ? null
+    : Number([...productFinancialMap.values()].reduce((sum, pf) => sum + (pf.grossPackagingActivity || 0), 0).toFixed(2));
 
   const isLogisticsMateriallyIncomplete = placedOrders >= 30 && cohortShipments.length + extraCommerceParcels <= 1 && dispatchedShipments.length <= 1;
 
@@ -2253,14 +2320,20 @@ async function buildCanonicalIntelligenceData({
   const portfolioBaseShipping = isLogisticsMateriallyIncomplete ? null : Number(baseCohortFreight.toFixed(2));
   const portfolioCourierGst = isLogisticsMateriallyIncomplete ? null : Number((totalCohortFreight - baseCohortFreight).toFixed(2));
 
-  const portfolioTotalExpenses = portfolioRealizedCogs + (portfolioBaseShipping || 0) + portfolioPgFees + portfolioCheckoutFees + portfolioMetaBaseSpend + portfolioNetGstPayable + portfolioOperatingOverheads;
-  const portfolioNetPat = isLogisticsMateriallyIncomplete 
-    ? null 
-    : (portfolioDeliveredRevenue > 0 ? Number((portfolioBaseNetRevenue - portfolioTotalExpenses).toFixed(2)) : (portfolioMetaBaseSpend > 0 ? Number((-portfolioMetaBaseSpend - portfolioOperatingOverheads).toFixed(2)) : -portfolioOperatingOverheads));
-  const portfolioPatMargin = isLogisticsMateriallyIncomplete || !portfolioDeliveredRevenue 
+  // Ex-GST settled profit: output GST and claimable input GST are pass-through, so net GST payable
+  // is not deducted again. Courier cost uses the verified ex-GST base when the split is known.
+  const portfolioShippingCost = shiprocketTaxIncomplete ? portfolioShippingFreight : portfolioBaseShipping;
+  const portfolioCostInputs = [portfolioRealizedCogs, portfolioPackaging, portfolioShippingCost, portfolioPgFees, portfolioCheckoutFees];
+  const portfolioTotalExpenses = portfolioCostInputs.every(value => value != null)
+    ? portfolioCostInputs.reduce((sum, value) => sum + value, 0) + portfolioMetaTotalSpend + portfolioOperatingOverheads
+    : null;
+  const portfolioNetPat = isLogisticsMateriallyIncomplete || portfolioTotalExpenses == null || portfolioBaseNetRevenue == null
+    ? null
+    : Number((portfolioBaseNetRevenue - portfolioTotalExpenses).toFixed(2));
+  const portfolioPatMargin = portfolioNetPat == null || !portfolioDeliveredRevenue 
     ? null 
     : Number(((portfolioNetPat / portfolioDeliveredRevenue) * 100).toFixed(1));
-  const portfolioRoi = isLogisticsMateriallyIncomplete || !portfolioTotalExpenses 
+  const portfolioRoi = portfolioNetPat == null || !portfolioTotalExpenses 
     ? null 
     : Number(((portfolioNetPat / portfolioTotalExpenses) * 100).toFixed(1));
   // Terminal delivery rate: Delivered / (Delivered + RTO) — excludes in-transit / unresolved
@@ -2563,20 +2636,38 @@ async function buildCanonicalIntelligenceData({
     && (!cleanEnd || cleanEnd <= String(coverageEnd).slice(0, 10)));
   const commerceAvailable = currentShopifyOrders.length > 0 || hasPeriodCoverage({ coverageStart: shopifyCoverageStart, coverageEnd: shopifyCoverageEnd });
 
-  const projectedRevenueKnown = !mixedSources || (commerceAvailable && projectedProductLeaderboard.every(row => row.projectedDeliveredRevenue != null));
-  const projectedOutputGst = mixedSources && projectedRevenueKnown
-    && projectedProductLeaderboard.every(row => row.productGstAmount != null)
+  // Portfolio projections are known only when every product contributes a value (no partial sums)
+  const everyProjected = field => (!mixedSources || commerceAvailable) && projectedProductLeaderboard.every(row => row[field] != null);
+  const projectedRevenueKnown = everyProjected('projectedDeliveredRevenue');
+  const projectedOutputGst = projectedRevenueKnown && everyProjected('productGstAmount')
     ? projectedProductLeaderboard.reduce((sum, row) => sum + Math.round(row.productGstAmount * 100), 0) / 100
     : null;
-  const projectedCogsKnown = !mixedSources || (commerceAvailable && projectedProductLeaderboard.every(row => row.projectedCogs != null));
-  const projectedPackagingKnown = !mixedSources || (commerceAvailable && projectedProductLeaderboard.every(row => row.projectedPackagingCost != null));
-  const projectedPgFeesKnown = !mixedSources || (commerceAvailable && projectedProductLeaderboard.every(row => row.projectedPgFees != null));
-  const projectedCheckoutFeesKnown = !mixedSources || (commerceAvailable && projectedProductLeaderboard.every(row => row.projectedCheckoutFees != null));
+  const projectedCogsKnown = everyProjected('projectedCogs');
+  const projectedPackagingKnown = everyProjected('projectedPackagingCost');
+  const projectedPgFeesKnown = everyProjected('projectedPgFees');
+  const projectedCheckoutFeesKnown = everyProjected('projectedCheckoutFees');
   const projectedFeesKnown = projectedPgFeesKnown && projectedCheckoutFeesKnown;
-  if (mixedSources) portfolioProjectedShipping = orderFreightProjection.total ?? 0;
-  const projectedFreightKnown = !mixedSources || (commerceAvailable && completeSourceActivity && orderFreightProjection.total != null);
-  const projectedContributionKnown = projectedRevenueKnown && projectedCogsKnown && projectedPackagingKnown;
+  if (mixedSources) {
+    portfolioProjectedShipping = orderFreightProjection.total ?? 0;
+    // Combined fulfillment has no itemized courier tax split, so the billed freight is the cost
+    portfolioProjectedShippingNet = portfolioProjectedShipping;
+  }
+  const projectedFreightKnown = mixedSources
+    ? commerceAvailable && completeSourceActivity && orderFreightProjection.total != null
+    : everyProjected('projectedShippingFreight');
+  const projectedNetRevenueKnown = projectedRevenueKnown && projectedOutputGst != null;
+  const projectedContributionKnown = projectedNetRevenueKnown && projectedCogsKnown && projectedPackagingKnown;
   const projectedProfitKnown = projectedContributionKnown && projectedFreightKnown && projectedFeesKnown;
+  const round2 = value => value == null ? null : Number(value.toFixed(2));
+  const projectedLogisticsAndFeesTotal = projectedFreightKnown && projectedFeesKnown
+    ? portfolioProjectedShippingNet + portfolioProjectedPgFees + portfolioProjectedCheckoutFees : null;
+  const portfolioProjectedNetRev = projectedNetRevenueKnown ? portfolioProjectedDeliveredRev - projectedOutputGst : null;
+  const portfolioProjectedCm1 = projectedContributionKnown ? portfolioProjectedNetRev - portfolioProjectedCogs - portfolioProjectedPackaging : null;
+  const portfolioProjectedCm2 = projectedProfitKnown ? portfolioProjectedCm1 - projectedLogisticsAndFeesTotal : null;
+  const portfolioProjectedCm3 = portfolioProjectedCm2 == null ? null : portfolioProjectedCm2 - portfolioMetaTotalSpend;
+  const portfolioProjectedEbitda = portfolioProjectedCm3 == null ? null : portfolioProjectedCm3 - portfolioOperatingOverheads;
+  const portfolioProjectedExpenses = portfolioProjectedEbitda == null ? null
+    : portfolioProjectedCogs + portfolioProjectedPackaging + projectedLogisticsAndFeesTotal + portfolioMetaTotalSpend + portfolioOperatingOverheads;
 
   // ROAS Metrics (Placed, Projected, Actual)
   const roasMetrics = {
@@ -2604,7 +2695,7 @@ async function buildCanonicalIntelligenceData({
       title: 'Contribution Pacing & Profitability',
       status: projectedProfitKnown && portfolioProjectedDeliveredRev > 0 ? 'READY' : 'NEEDS_DATA',
       confidence: 'HIGH',
-      finding: !projectedProfitKnown ? 'Projected contribution is Not Available until the required delivery and cost data can be verified.' : `Projected delivered revenue is pacing at ₹${(portfolioProjectedDeliveredRev/1000).toFixed(1)}k with Projected CM3 at ₹${((portfolioProjectedBaseNetRev - portfolioProjectedCogs - portfolioProjectedShipping - portfolioProjectedPgFees - portfolioProjectedCheckoutFees - portfolioMetaTotalSpend)/1000).toFixed(1)}k.`,
+      finding: !projectedProfitKnown ? 'Projected contribution is Not Available until the required delivery and cost data can be verified.' : `Projected delivered revenue is pacing at ₹${(portfolioProjectedDeliveredRev/1000).toFixed(1)}k with Projected CM3 at ₹${(portfolioProjectedCm3/1000).toFixed(1)}k.`,
       recommendedAction: 'Protect CM3 margins by maintaining COGS discipline and monitoring freight costs on low-AOV SKUs.',
       supportingMetrics: {
         placedGmv: grossPlacedGmv,
@@ -3725,29 +3816,29 @@ async function buildCanonicalIntelligenceData({
           expectedCodDeliveredRev: projectedRevenueKnown ? Number(portfolioExpCodDelRev.toFixed(2)) : null,
           expectedPrepaidDeliveredRev: Number(portfolioExpPrepDelRev.toFixed(2)),
           projectedDeliveredRevenue: projectedRevenueKnown ? Number(portfolioProjectedDeliveredRev.toFixed(2)) : null,
-          projectedBaseNetRevenue: projectedRevenueKnown ? Number(portfolioProjectedBaseNetRev.toFixed(2)) : null,
-          ...(mixedSources ? { projectedOutputGst } : {}),
+          projectedBaseNetRevenue: round2(portfolioProjectedNetRev),
+          projectedOutputGst: round2(projectedOutputGst),
           projectedCogs: projectedCogsKnown ? Number(portfolioProjectedCogs.toFixed(2)) : null,
           projectedPackagingCost: projectedPackagingKnown ? Number(portfolioProjectedPackaging.toFixed(2)) : null,
           projectedPackaging: projectedPackagingKnown ? Number(portfolioProjectedPackaging.toFixed(2)) : null,
-          projectedShippingFreight: Number(portfolioProjectedShipping.toFixed(2)),
+          projectedShippingFreight: projectedFreightKnown ? Number(portfolioProjectedShipping.toFixed(2)) : null,
+          projectedShippingNetOfGst: projectedFreightKnown ? Number(portfolioProjectedShippingNet.toFixed(2)) : null,
           projectedPgFees: projectedPgFeesKnown ? Number(portfolioProjectedPgFees.toFixed(2)) : null,
           projectedCheckoutFees: projectedCheckoutFeesKnown ? Number(portfolioProjectedCheckoutFees.toFixed(2)) : null,
-          projectedLogisticsAndFees: projectedFreightKnown && projectedFeesKnown
-            ? Number((portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees).toFixed(2)) : null,
-          projectedCm1: projectedContributionKnown ? Number((portfolioProjectedBaseNetRev - portfolioProjectedCogs - portfolioProjectedPackaging).toFixed(2)) : null,
-          projectedCm2: projectedProfitKnown ? Number(((portfolioProjectedBaseNetRev - portfolioProjectedCogs - portfolioProjectedPackaging) - (portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees)).toFixed(2)) : null,
+          projectedLogisticsAndFees: round2(projectedLogisticsAndFeesTotal),
+          projectedCm1: round2(portfolioProjectedCm1),
+          projectedCm2: round2(portfolioProjectedCm2),
           metaSpend: portfolioMetaTotalSpend,
           metaBaseSpend: portfolioMetaBaseSpend,
           metaGst: portfolioMetaGst,
           totalSpendWithGst: portfolioMetaTotalSpend,
-          projectedCm3: projectedProfitKnown ? Number(((portfolioProjectedBaseNetRev - portfolioProjectedCogs - portfolioProjectedPackaging) - (portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees) - portfolioMetaTotalSpend).toFixed(2)) : null,
+          projectedCm3: round2(portfolioProjectedCm3),
           operatingOverheads: portfolioOperatingOverheads,
           overheadsByCategory: portfolioOverheadsByCategory,
           overheadsBreakdown: portfolioOverheadsBreakdown,
-          projectedEbitda: projectedProfitKnown ? Number(((portfolioProjectedBaseNetRev - portfolioProjectedCogs - portfolioProjectedPackaging) - (portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees) - portfolioMetaTotalSpend - portfolioOperatingOverheads).toFixed(2)) : null,
-          projectedMargin: projectedProfitKnown && portfolioProjectedDeliveredRev > 0 ? Number(((((portfolioProjectedBaseNetRev - portfolioProjectedCogs - portfolioProjectedPackaging) - (portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees) - portfolioMetaTotalSpend - portfolioOperatingOverheads) / portfolioProjectedDeliveredRev) * 100).toFixed(1)) : null,
-          projectedRoi: projectedProfitKnown && (portfolioProjectedCogs + portfolioProjectedPackaging + portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees + portfolioMetaTotalSpend + portfolioOperatingOverheads) > 0 ? Number(((((portfolioProjectedBaseNetRev - portfolioProjectedCogs - portfolioProjectedPackaging) - (portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees) - portfolioMetaTotalSpend - portfolioOperatingOverheads) / (portfolioProjectedCogs + portfolioProjectedPackaging + portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees + portfolioMetaTotalSpend + portfolioOperatingOverheads)) * 100).toFixed(1)) : null,
+          projectedEbitda: round2(portfolioProjectedEbitda),
+          projectedMargin: portfolioProjectedEbitda != null && portfolioProjectedDeliveredRev > 0 ? Number(((portfolioProjectedEbitda / portfolioProjectedDeliveredRev) * 100).toFixed(1)) : null,
+          projectedRoi: portfolioProjectedExpenses > 0 ? Number(((portfolioProjectedEbitda / portfolioProjectedExpenses) * 100).toFixed(1)) : null,
           portfolioProjectedDeliveryRate: canonicalPortfolioRateInfo.blendedDeliveryRate,
           portfolioRealizationRate: !projectedRevenueKnown ? null : grossPlacedGmv > 0 && portfolioProjectedDeliveredRev > 0
             ? Number(((portfolioProjectedDeliveredRev / grossPlacedGmv) * 100).toFixed(1))
@@ -3897,24 +3988,36 @@ async function buildCanonicalIntelligenceData({
           const laRtoReturns = Number(liveActualsProductLeaderboard.reduce((sum, p) => sum + (p.rtoReturnsReversal || 0), 0).toFixed(2));
           const laDeliveredRev = Number(grossDeliveredRevenue.toFixed(2));
           const laInTransitGmv = Number((portfolioInTransitPipelineGmv || 0).toFixed(2));
-          // Sales occurs when order is received (Shopify Sales). Net Sales reflects Sales minus RTO Returns:
-          const laNetSales = Number((laGrossSales - laRtoReturns).toFixed(2));
-          const laGrossCogs = Number(liveActualsProductLeaderboard.reduce((sum, p) => sum + (p.grossCogsActivity || 0), 0).toFixed(2));
+          const sumKnown = field => liveActualsProductLeaderboard.some(p => p[field] == null) ? null
+            : Number(liveActualsProductLeaderboard.reduce((sum, p) => sum + p[field], 0).toFixed(2));
+          const laRefunds = sumKnown('refundReversal');
+          // Sales occurs when order is received (Shopify Sales). Net Sales = Sales − RTO returns − customer refunds:
+          const laNetSales = Number((laGrossSales - laRtoReturns - laRefunds).toFixed(2));
+          // Ex-GST net sales: every product must carry a GST slab and all sales must map to the catalog
+          const catalogNetSales = liveActualsProductLeaderboard.reduce((sum, p) => sum + p.netSalesActivity, 0);
+          const laOutputGst = Math.abs(catalogNetSales - laNetSales) > 0.5 ? null : sumKnown('outputGstActivity');
+          const laNetSalesExGst = laOutputGst == null ? null : Number((laNetSales - laOutputGst).toFixed(2));
+          const laGrossCogs = sumKnown('grossCogsActivity');
           const laRtoCogs = Number(liveActualsProductLeaderboard.reduce((sum, p) => sum + (p.rtoCogsReversal || 0), 0).toFixed(2));
           // Net COGS reflects units placed minus units restocked from RTO returns:
-          const laNetCogs = Number((laGrossCogs - laRtoCogs).toFixed(2));
+          const laNetCogs = laGrossCogs == null ? null : Number((laGrossCogs - laRtoCogs).toFixed(2));
           // Packaging is 100% burned (no RTO reversal)
-          const laPackaging = Number(liveActualsProductLeaderboard.reduce((sum, p) => sum + (p.grossPackagingActivity || 0), 0).toFixed(2));
-          const laCm1 = Number((laNetSales - laNetCogs - laPackaging).toFixed(2));
-          const laLogistics = isLogisticsMateriallyIncomplete ? 0 : Number(totalCohortFreight.toFixed(2));
+          const laPackaging = sumKnown('grossPackagingActivity');
+          const laCm1 = laNetSalesExGst == null || laNetCogs == null || laPackaging == null ? null
+            : Number((laNetSalesExGst - laNetCogs - laPackaging).toFixed(2));
+          const laLogistics = isLogisticsMateriallyIncomplete ? null : Number(totalCohortFreight.toFixed(2));
+          // Verified courier GST is claimable input credit; without a verified split the billed amount is the cost
+          const laLogisticsNetOfGst = laLogistics == null ? null : shiprocketTaxIncomplete ? laLogistics : Number(baseCohortFreight.toFixed(2));
           const laPgFees = portfolioPgFees;
           const laCheckoutFees = portfolioCheckoutFees;
-          const laCm2 = Number((laCm1 - laLogistics - laPgFees - laCheckoutFees).toFixed(2));
+          const laCm2 = [laCm1, laLogisticsNetOfGst, laPgFees, laCheckoutFees].some(value => value == null) ? null
+            : Number((laCm1 - laLogisticsNetOfGst - laPgFees - laCheckoutFees).toFixed(2));
           const laMetaSpend = portfolioMetaTotalSpend;
-          const laCm3 = Number((laCm2 - laMetaSpend).toFixed(2));
-          const liveOperatingEbitda = Number((laCm3 - portfolioOperatingOverheads).toFixed(2));
-          const liveOperatingMargin = laNetSales > 0 ? Number(((liveOperatingEbitda / laNetSales) * 100).toFixed(1)) : null;
-          const totalLaExp = Number((laNetCogs + laPackaging + laLogistics + laPgFees + laCheckoutFees + laMetaSpend + portfolioOperatingOverheads).toFixed(2));
+          const laCm3 = laCm2 == null ? null : Number((laCm2 - laMetaSpend).toFixed(2));
+          const liveOperatingEbitda = laCm3 == null ? null : Number((laCm3 - portfolioOperatingOverheads).toFixed(2));
+          const liveOperatingMargin = liveOperatingEbitda != null && laNetSales > 0 ? Number(((liveOperatingEbitda / laNetSales) * 100).toFixed(1)) : null;
+          const totalLaExp = liveOperatingEbitda == null ? null
+            : Number((laNetCogs + laPackaging + laLogisticsNetOfGst + laPgFees + laCheckoutFees + laMetaSpend + portfolioOperatingOverheads).toFixed(2));
           const liveOperatingRoi = totalLaExp > 0 ? Number(((liveOperatingEbitda / totalLaExp) * 100).toFixed(1)) : null;
           const actualClosedRate = (distinctDeliveredOrderIds.size + distinctRtoOrderIds.size) > 0 
             ? Number(((distinctDeliveredOrderIds.size / (distinctDeliveredOrderIds.size + distinctRtoOrderIds.size)) * 100).toFixed(1))
@@ -3923,11 +4026,14 @@ async function buildCanonicalIntelligenceData({
           return {
             grossSalesActivity: laGrossSales,
             rtoReturnsReversal: laRtoReturns,
+            refundReversal: laRefunds,
             deliveredRevenue: laDeliveredRev,
             inTransitGmv: laInTransitGmv,
             pipelineGmv: laInTransitGmv,
             netSalesActivity: laNetSales,
-            actualNetRevenue: laGrossSales,
+            actualNetRevenue: laNetSales,
+            outputGstActivity: laOutputGst,
+            netSalesExGst: laNetSalesExGst,
             grossCogsActivity: laGrossCogs,
             rtoCogsReversal: laRtoCogs,
             netCogsActivity: laNetCogs,
@@ -3937,6 +4043,7 @@ async function buildCanonicalIntelligenceData({
             cm1Activity: laCm1,
             cm1: laCm1,
             actualLogistics: laLogistics,
+            actualLogisticsNetOfGst: laLogisticsNetOfGst,
             shipping: laLogistics,
             shippingFreight: laLogistics,
             forwardFreight: forwardFreightCohort,
@@ -4019,8 +4126,8 @@ async function buildCanonicalIntelligenceData({
         deliveryRateDeltaPts: (projectedRevenueKnown && portfolioDeliveryRate !== null && portfolioProjectedDeliveredRev > 0 && grossPlacedGmv > 0)
           ? Number((portfolioDeliveryRate - ((portfolioProjectedDeliveredRev / grossPlacedGmv) * 100)).toFixed(1))
           : null,
-        ebitdaDelta: (projectedProfitKnown && portfolioNetPat !== null && !hasMaterialConfigRequired && portfolioProjectedBaseNetRev > 0)
-          ? Number((portfolioNetPat - (((portfolioProjectedBaseNetRev - portfolioProjectedCogs) - (portfolioProjectedShipping + portfolioProjectedPgFees + portfolioProjectedCheckoutFees) - portfolioMetaBaseSpend))).toFixed(2))
+        ebitdaDelta: (portfolioProjectedEbitda != null && portfolioNetPat !== null && !hasMaterialConfigRequired)
+          ? Number((portfolioNetPat - portfolioProjectedEbitda).toFixed(2))
           : null,
         revenueDelta: (projectedRevenueKnown && portfolioDeliveredRevenue !== null && portfolioProjectedDeliveredRev > 0)
           ? Number((portfolioDeliveredRevenue - portfolioProjectedDeliveredRev).toFixed(2))
@@ -4133,7 +4240,7 @@ function maskUnverifiedCommerceOutcomes(result) {
   const outcomeDependent = [
     'netPat', 'patMargin', 'cm1', 'cm1Activity', 'cm2', 'cm2Activity', 'cm3', 'cm3Activity',
     'liveOperatingEbitda', 'ebitda', 'margin', 'roi', 'actualRoi', 'liveOperatingRoi', 'liveOperatingMargin',
-    'netGstPayable', 'actualRoas', 'netSalesActivity'
+    'netGstPayable', 'actualRoas', 'netSalesActivity', 'netSalesExGst', 'outputGstActivity', 'actualNetRevenue'
   ];
   const affectedProducts = [...result.pnl.leaderboard, ...result.pnl.liveActuals.products]
     .filter(product => product.hasUnverifiedFulfillmentOutcome);
@@ -4222,14 +4329,14 @@ function maskUnverifiedFreightFinancials(result, actualIncomplete, projectedInco
   const costs = [
     'actualLogistics', 'logistics', 'shipping', 'shippingFreight', 'shippingBase', 'baseShippingFreight',
     'totalCourierDeduction', 'logisticsAndFees', 'forwardFreight', 'rtoFreight', 'weightDiscrepancy',
-    'courierGst', 'codCharges', 'netGstPayable', 'netGst'
+    'courierGst', 'codCharges', 'netGstPayable', 'netGst', 'actualLogisticsNetOfGst'
   ];
   const profits = [
     'netPat', 'patMargin', 'cm2', 'cm3', 'cm2Activity', 'cm3Activity', 'liveOperatingEbitda',
     'ebitda', 'liveOperatingMargin', 'margin', 'liveOperatingRoi', 'actualRoi', 'roi'
   ];
   const projections = [
-    'projectedShippingFreight', 'projectedLogisticsAndFees', 'projectedForwardFreight', 'projectedRtoFreight',
+    'projectedShippingFreight', 'projectedShippingNetOfGst', 'projectedLogisticsAndFees', 'projectedForwardFreight', 'projectedRtoFreight',
     'projectedWeightDiscrepancy', 'projectedCourierGst', 'projectedCodCharges', 'projectedCm2', 'projectedCm3',
     'projectedEbitda', 'projectedProfit', 'projectedMargin', 'projectedRoi'
   ];

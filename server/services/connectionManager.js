@@ -5,6 +5,7 @@ import { syncShiprocketDirectData } from './shiprocketDirectService.js';
 import { syncShiprocketViaMcp } from './mcpClient.js';
 import { syncLiveMetaInsights } from './metaAdsService.js';
 import { resolveCanonicalDateRange } from '../utils/dateResolver.js';
+import { ensureLorrigoCredentials } from './lorrigoAuthRecovery.js';
 import { encryptCredentials, decryptCredentials, maskSensitiveString } from '../utils/credentialCrypto.js';
 
 // In-memory mutex map to prevent parallel syncs for the same tenant + provider
@@ -481,7 +482,10 @@ export async function getConnectorDecryptedCredentials({ tenantId, provider } = 
 
   // If encrypted credentials stored, decrypt them
   if (row?.credentials_encrypted) {
-    const decrypted = decryptCredentials(row.credentials_encrypted);
+    let decrypted = decryptCredentials(row.credentials_encrypted);
+    if (provider === 'lorrigo' && decrypted && typeof decrypted === 'object') {
+      decrypted = await ensureLorrigoCredentials(cleanTenantId, decrypted);
+    }
     if (decrypted && typeof decrypted === 'object') {
       let config = {};
       try { config = JSON.parse(row.config_json || '{}'); } catch (e) {}

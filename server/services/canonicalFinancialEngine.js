@@ -508,7 +508,7 @@ export async function buildCommercialCohort({
     : null;
 
   // 1. Fetch the workspace's full commercial orders before applying product filters.
-  let shopifySql = 'WHERE tenant_id = ?';
+  let shopifySql = 'WHERE tenant_id = ? AND cancelled_at IS NULL';
   const shopifyParams = [tenantId];
   if (cleanStart) { shopifySql += ' AND date >= ?'; shopifyParams.push(cleanStart); }
   if (cleanEnd) { shopifySql += ' AND date <= ?'; shopifyParams.push(cleanEnd); }
@@ -568,6 +568,10 @@ export async function buildCommercialCohort({
   let unallocatedMetaBaseSpend = 0;
   let conflictMetaBaseSpend = 0;
   const productMetaSpendMap = new Map();
+  const adTaxRate = config.defaultAdTaxRate ?? 0.18;
+  // Blank merchant SKUs keep an internal key per catalog record.
+  const productKey = product => normalizeSku(product.sku) || `variant:${product.id}`;
+  const productById = new Map(products.map(product => [product.id, product]));
 
   const validMetaInsights = deduplicateMetaInsights(currentMetaInsights);
   for (const ins of validMetaInsights) {
@@ -575,15 +579,16 @@ export async function buildCommercialCohort({
     rawMetaBaseSpend += spend;
 
     const attr = resolveInsightAttribution(ins, products);
-    if ((attr.matched || attr.status === 'ATTRIBUTED') && attr.sku) {
+    const attributedProduct = productById.get(attr.productId);
+    const attributedKey = attributedProduct ? productKey(attributedProduct) : normalizeSku(attr.sku);
+    if ((attr.matched || attr.status === 'ATTRIBUTED') && attributedKey) {
       attributedMetaBaseSpend += spend;
-      const cleanSku = attr.sku.toUpperCase();
-      if (!productMetaSpendMap.has(cleanSku)) {
-        productMetaSpendMap.set(cleanSku, { baseSpend: 0, totalSpend: 0 });
+      if (!productMetaSpendMap.has(attributedKey)) {
+        productMetaSpendMap.set(attributedKey, { baseSpend: 0, totalSpend: 0 });
       }
-      const entry = productMetaSpendMap.get(cleanSku);
+      const entry = productMetaSpendMap.get(attributedKey);
       entry.baseSpend += spend;
-      entry.totalSpend += Number((spend * 1.18).toFixed(2));
+      entry.totalSpend += Number((spend * (1 + adTaxRate)).toFixed(2));
     } else if (attr.isConflict || attr.status === 'CONFLICT') {
       conflictMetaBaseSpend += spend;
     } else {
@@ -650,24 +655,29 @@ export async function buildCommercialCohort({
   const groupedProducts = new Map();
   const allProductList = [...products];
 
-  // Include any SKUs present in Shopify orders that aren't yet in products table
-  const knownSkuSet = new Set(products.map(p => String(p.sku).trim().toUpperCase()));
+  const productBySku = new Map(products.filter(p => normalizeSku(p.sku)).map(p => [normalizeSku(p.sku), p]));
+  const resolveLineProduct = line => productById.get(line.product_id)
+    || productBySku.get(normalizeSku(line.sku))
+    || placeholderBySku.get(normalizeSku(line.sku) || 'UNKNOWN');
+
+  // Include order lines that match no catalog variant or SKU as configuration-required placeholders
+  const placeholderBySku = new Map();
   for (const line of rawShopifyLines) {
-    const lSku = String(line.sku || 'UNKNOWN').trim().toUpperCase();
-    if (lSku && !knownSkuSet.has(lSku)) {
-      knownSkuSet.add(lSku);
-      allProductList.push({
+    if (productById.has(line.product_id) || productBySku.has(normalizeSku(line.sku))) continue;
+    const lSku = normalizeSku(line.sku) || 'UNKNOWN';
+    if (!placeholderBySku.has(lSku)) {
+      placeholderBySku.set(lSku, allProductList[allProductList.push({
         id: `prod_${lSku.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
         sku: lSku,
         name: line.product_name || lSku,
         landed_cogs: null,
         product_gst_slab: null
-      });
+      }) - 1]);
     }
   }
 
   for (const prod of allProductList) {
-    const pSku = String(prod.sku).trim().toUpperCase();
+    const pSku = normalizeSku(prod.sku);
     for (const mode of ['COD', 'Prepaid', 'UNKNOWN']) {
       const groupKey = `${prod.id}__${mode}`;
       groupedProducts.set(groupKey, {
@@ -689,6 +699,8 @@ export async function buildCommercialCohort({
         deliveredOrders: 0,
         deliveredUnits: 0,
         deliveredGmv: 0,
+        refundedGmv: 0,
+        prepaidRefundedGmv: 0,
         unresolvedLines: [], // [{ orderId, qty, lineGmv, unitCogs, status, orderCreatedAt }]
         ambiguousLines: [],  // [{ orderId, qty, lineGmv, unitCogs, status }]
         rtoOrders: 0,
@@ -701,6 +713,7 @@ export async function buildCommercialCohort({
         allocatedCourierGst: 0,
         allocatedCheckoutFee: 0,
         allocatedPgFee: 0,
+        hasUnknownFeeRate: false,
         baseAdSpend: 0,
         totalAdSpend: 0
       });
@@ -735,10 +748,6 @@ export async function buildCommercialCohort({
     portfolioTotalBaseShipping += ordShipping.baseFreight;
     portfolioTotalCourierGst += ordShipping.courierGst;
 
-    const ordCheckoutFee = ord.orderTotalGmv * config.magicCheckoutFeeRate;
-    const ordPgFee = isPgEligible ? (ord.orderTotalGmv * config.pgFeeRate) : 0;
-    portfolioTotalCheckoutFee += ordCheckoutFee;
-    portfolioTotalPgFee += ordPgFee;
 
     if (providerOutcomes) {
       if (providerOutcomes.includes('DELIVERED')) portfolioDeliveredOrderIds.add(ordId);
@@ -750,8 +759,8 @@ export async function buildCommercialCohort({
     }
 
     for (const [lineIndex, line] of ord.lines.entries()) {
-      const lineSku = String(line.sku || 'UNKNOWN').trim().toUpperCase();
-      const prod = allProductList.find(p => String(p.sku).trim().toUpperCase() === lineSku || p.id === lineSku);
+      const lineSku = normalizeSku(line.sku) || 'UNKNOWN';
+      const prod = resolveLineProduct(line);
       if (!prod) continue;
 
       const groupKey = `${prod.id}__${canonicalMode}`;
@@ -759,12 +768,14 @@ export async function buildCommercialCohort({
       if (!g) continue;
 
       const lineGmv = Number(line.total_gmv) || 0;
+      const lineRefund = Math.min(lineGmv, Math.max(0, Number(line.refunded_amount) || 0));
       const qty = (line.quantity != null) ? Math.max(1, parseInt(line.quantity, 10)) : 1;
       const ordCreated = ord.createdAt || ord.date;
 
       g.distinctPlacedOrderIds.add(ordId);
       g.placedUnits += qty;
       g.placedGmv += lineGmv;
+      if (canonicalMode === 'Prepaid') g.prepaidRefundedGmv += lineRefund;
       if (isPgEligible) {
         g.eligiblePrepaidPlacedGmv += lineGmv;
       }
@@ -775,11 +786,19 @@ export async function buildCommercialCohort({
       g.allocatedTotalShipping += (ordShipping.totalFreight * lineWeight);
       g.allocatedBaseShipping += (ordShipping.baseFreight * lineWeight);
       g.allocatedCourierGst += (ordShipping.courierGst * lineWeight);
-      g.allocatedCheckoutFee += (ordCheckoutFee * lineWeight);
-      g.allocatedPgFee += (ordPgFee * lineWeight);
+      // Fees use the product rate, else the workspace rate; an unknown rate stays unknown
+      const checkoutRate = prod.magic_checkout_fee_rate ?? config.magicCheckoutFeeRate;
+      const pgRate = prod.pg_fee_rate ?? config.pgFeeRate;
+      const lineCheckoutFee = lineGmv === 0 ? 0 : checkoutRate == null ? null : lineGmv * Number(checkoutRate);
+      const linePgFee = !isPgEligible || lineGmv === 0 ? 0 : pgRate == null ? null : lineGmv * Number(pgRate);
+      if (lineCheckoutFee === null || linePgFee === null) g.hasUnknownFeeRate = true;
+      g.allocatedCheckoutFee += lineCheckoutFee ?? 0;
+      g.allocatedPgFee += linePgFee ?? 0;
+      if (portfolioTotalCheckoutFee !== null) portfolioTotalCheckoutFee = lineCheckoutFee === null ? null : portfolioTotalCheckoutFee + lineCheckoutFee;
+      if (portfolioTotalPgFee !== null) portfolioTotalPgFee = linePgFee === null ? null : portfolioTotalPgFee + linePgFee;
 
       // Effective Landed COGS lookup strictly anchored on order_created_at
-      const skuVersions = costHistoryMap.get(normalizeSku(lineSku)) || [];
+      const skuVersions = costHistoryMap.get(normalizeSku(prod.sku) || prod.id) || [];
       const costVer = resolveCostVersion(ordCreated, skuVersions);
 
       let unitCogs = null;
@@ -808,7 +827,9 @@ export async function buildCommercialCohort({
       if (lineFulfillment.isDelivered) {
         g.distinctDeliveredOrderIds.add(ordId);
         g.deliveredUnits += qty;
-        g.deliveredGmv += lineGmv;
+        // Customer refunds on delivered lines reverse realized sales
+        g.deliveredGmv += lineGmv - lineRefund;
+        g.refundedGmv += lineRefund;
 
         if (unitCogs !== null) {
           g.realizedCogs += (qty * unitCogs);
@@ -876,22 +897,21 @@ export async function buildCommercialCohort({
       } else {
         unallocAllocatedSoFar += share;
       }
-      const pSku = String(prod.sku).trim().toUpperCase();
-      if (!productMetaSpendMap.has(pSku)) {
-        productMetaSpendMap.set(pSku, { baseSpend: 0, totalSpend: 0, directSpend: 0, unallocatedShare: 0 });
+      const pKey = productKey(prod);
+      if (!productMetaSpendMap.has(pKey)) {
+        productMetaSpendMap.set(pKey, { baseSpend: 0, totalSpend: 0, directSpend: 0, unallocatedShare: 0 });
       }
-      const entry = productMetaSpendMap.get(pSku);
+      const entry = productMetaSpendMap.get(pKey);
       entry.directSpend = entry.baseSpend;
       entry.unallocatedShare = share;
       entry.baseSpend = Number((entry.baseSpend + share).toFixed(2));
-      entry.totalSpend = Number((entry.baseSpend * 1.18).toFixed(2));
+      entry.totalSpend = Number((entry.baseSpend * (1 + adTaxRate)).toFixed(2));
     });
   }
 
   // 7. Proportional Meta Spend Allocation (Strictly ZERO 50/50 fallback)
   for (const prod of allProductList) {
-    const pSku = String(prod.sku).trim().toUpperCase();
-    const prodSpendEntry = productMetaSpendMap.get(pSku);
+    const prodSpendEntry = productMetaSpendMap.get(productKey(prod));
     const totalProdSpend = prodSpendEntry ? prodSpendEntry.baseSpend : 0;
     if (totalProdSpend <= 0) continue;
 
@@ -909,9 +929,9 @@ export async function buildCommercialCohort({
       const prepSpend = Number((totalProdSpend * (prepOrders / totalOrders)).toFixed(2));
       const unkSpend = Number((totalProdSpend - codSpend - prepSpend).toFixed(2));
 
-      if (codGroup) { codGroup.baseAdSpend = codSpend; codGroup.totalAdSpend = Number((codSpend * 1.18).toFixed(2)); }
-      if (prepGroup) { prepGroup.baseAdSpend = prepSpend; prepGroup.totalAdSpend = Number((prepSpend * 1.18).toFixed(2)); }
-      if (unkGroup) { unkGroup.baseAdSpend = unkSpend; unkGroup.totalAdSpend = Number((unkSpend * 1.18).toFixed(2)); }
+      if (codGroup) { codGroup.baseAdSpend = codSpend; codGroup.totalAdSpend = Number((codSpend * (1 + adTaxRate)).toFixed(2)); }
+      if (prepGroup) { prepGroup.baseAdSpend = prepSpend; prepGroup.totalAdSpend = Number((prepSpend * (1 + adTaxRate)).toFixed(2)); }
+      if (unkGroup) { unkGroup.baseAdSpend = unkSpend; unkGroup.totalAdSpend = Number((unkSpend * (1 + adTaxRate)).toFixed(2)); }
     } else {
       // SPEND WITHOUT ORDERS: Keep at product level only
       if (codGroup) { codGroup.baseAdSpend = 0; codGroup.totalAdSpend = 0; }
@@ -1000,8 +1020,8 @@ export async function buildCommercialCohort({
       rtoOrders: portfolioRtoOrderIds.size,
       totalBaseShipping: Number(portfolioTotalBaseShipping.toFixed(2)),
       totalCourierGst: Number(portfolioTotalCourierGst.toFixed(2)),
-      totalPgFee: Number(portfolioTotalPgFee.toFixed(2)),
-      totalCheckoutFee: Number(portfolioTotalCheckoutFee.toFixed(2)),
+      totalPgFee: portfolioTotalPgFee === null ? null : Number(portfolioTotalPgFee.toFixed(2)),
+      totalCheckoutFee: portfolioTotalCheckoutFee === null ? null : Number(portfolioTotalCheckoutFee.toFixed(2)),
       portfolioManualOverheads: Number(portfolioManualOverheads.toFixed(2)),
       portfolioManualItc: Number(portfolioManualItc.toFixed(2)),
       rawMetaBaseSpend,
@@ -1039,38 +1059,40 @@ export function calculateUnifiedFinancials(group, baselineRate = null, historica
   const settledDeliveredUnits = group.deliveredUnits;
   const terminalRto = group.rtoOrders;
   const terminalDenominator = settledDeliveredOrders + terminalRto;
-  const settledDelRate = terminalDenominator > 0 ? Number(((settledDeliveredOrders / terminalDenominator) * 100).toFixed(1)) : 0;
+  const settledDelRate = terminalDenominator > 0 ? Number(((settledDeliveredOrders / terminalDenominator) * 100).toFixed(1)) : null;
 
   const settledGrossRev = Number(group.deliveredGmv.toFixed(2));
   const settledBaseNetRev = isGstConfigured ? Number((settledGrossRev / (1 + productGstSlab)).toFixed(2)) : null;
   const settledOutputGst = isGstConfigured ? Number((settledGrossRev - settledBaseNetRev).toFixed(2)) : null;
 
-  // 3. Operating Fees (Allocated proportionally from order-level calculated fee)
-  const basePgFee = Number((group.allocatedPgFee || 0).toFixed(2));
-  const settledPgFee = Number((basePgFee * 1.18).toFixed(2));
-  const itcPgGst = Number((settledPgFee - basePgFee).toFixed(2)); // Provisional estimate
+  // 3. Operating Fees (Allocated proportionally from order-level calculated fee; unknown rates stay unknown)
+  const feeTaxRate = financialConfig?.defaultPgTaxRate ?? 0.18;
+  const feesKnown = !group.hasUnknownFeeRate;
+  const basePgFee = feesKnown ? Number((group.allocatedPgFee || 0).toFixed(2)) : null;
+  const settledPgFee = feesKnown ? Number((basePgFee * (1 + feeTaxRate)).toFixed(2)) : null;
+  const itcPgGst = feesKnown ? Number((settledPgFee - basePgFee).toFixed(2)) : 0; // Provisional estimate
 
-  const baseCheckoutFee = Number((group.allocatedCheckoutFee || 0).toFixed(2));
-  const settledCheckoutFee = Number((baseCheckoutFee * 1.18).toFixed(2));
-  const itcCheckoutGst = Number((settledCheckoutFee - baseCheckoutFee).toFixed(2)); // Provisional estimate
+  const baseCheckoutFee = feesKnown ? Number((group.allocatedCheckoutFee || 0).toFixed(2)) : null;
+  const settledCheckoutFee = feesKnown ? Number((baseCheckoutFee * (1 + feeTaxRate)).toFixed(2)) : null;
+  const itcCheckoutGst = feesKnown ? Number((settledCheckoutFee - baseCheckoutFee).toFixed(2)) : 0; // Provisional estimate
 
   // 4. Shipping actuals
   const actualShipping = Number((group.allocatedTotalShipping || 0).toFixed(2));
   const baseShipping = Number((group.allocatedBaseShipping || 0).toFixed(2));
   const itcShippingGst = Number((group.allocatedCourierGst || 0).toFixed(2)); // Verified from courier deduction records
 
-  // 5. Ad spend
+  // 5. Ad spend: Meta GST is a billed cost without verified statutory credit, so margins deduct the full bill
+  const adTaxRate = financialConfig?.defaultAdTaxRate ?? 0.18;
   const baseAdSpend = Number(group.baseAdSpend.toFixed(2));
-  const totalAdSpend = Number((baseAdSpend * 1.18).toFixed(2));
-  const itcAdGst = Number((baseAdSpend * 0.18).toFixed(2)); // Provisional estimate
+  const totalAdSpend = Number((baseAdSpend * (1 + adTaxRate)).toFixed(2));
 
   // 6. GST & Input Tax Credit (ITC) Separation & Provenance Classification
   const itcManualOverheads = Number((group.allocatedManualOverheadsItc || 0).toFixed(2)); // Verified from manual invoice
   const verifiedClaimableItc = Number((itcShippingGst + itcManualOverheads).toFixed(2));
-  const provisionalEstimatedItc = Number((itcAdGst + itcPgGst + itcCheckoutGst).toFixed(2));
+  const provisionalEstimatedItc = Number((itcPgGst + itcCheckoutGst).toFixed(2));
 
   const totalItc = Number((verifiedClaimableItc + provisionalEstimatedItc).toFixed(2));
-  const netGstPayable = isGstConfigured ? Math.max(0, Number(((settledOutputGst || 0) - totalItc).toFixed(2))) : null;
+  const netGstPayable = isGstConfigured ? Number(((settledOutputGst || 0) - totalItc).toFixed(2)) : null;
 
   // 7. Tiered Financial Margins & EBITDA (Accounting-Ready Decoupled from Net GST)
   // CM1 = Base Net Revenue - Landed COGS
@@ -1079,13 +1101,13 @@ export function calculateUnifiedFinancials(group, baselineRate = null, historica
     : null;
 
   // CM2 = CM1 - (Base Shipping + Base PG Fee + Base Checkout Fee)
-  const settledCm2 = (settledCm1 !== null)
+  const settledCm2 = (settledCm1 !== null && feesKnown)
     ? Number((settledCm1 - baseShipping - basePgFee - baseCheckoutFee).toFixed(2))
     : null;
 
-  // CM3 / Contribution Profit = CM2 - Attributed Ad Spend (CAC)
+  // CM3 / Contribution Profit = CM2 - Billed Ad Spend incl. GST
   const settledCm3 = (settledCm2 !== null)
-    ? Number((settledCm2 - baseAdSpend).toFixed(2))
+    ? Number((settledCm2 - totalAdSpend).toFixed(2))
     : null;
 
   // Manual Operating Overheads (Rent, Salaries, Software, Packaging, etc.)
@@ -1100,13 +1122,12 @@ export function calculateUnifiedFinancials(group, baselineRate = null, historica
     ? Number(((settledEbitda / settledBaseNetRev) * 100).toFixed(1))
     : null;
 
-  // Management Cash Flow Metric: Cash Profit After GST Outflow (Explicitly labeled, NOT Accounting PAT!)
-  const settledCashProfitAfterGst = (settledEbitda !== null && netGstPayable !== null)
-    ? Number((settledEbitda - netGstPayable).toFixed(2))
-    : null;
+  // Cash profit after GST: EBITDA already excludes output GST and claimable input GST, so settling
+  // net GST with the government leaves it unchanged. Not accounting PAT.
+  const settledCashProfitAfterGst = (settledEbitda !== null && netGstPayable !== null) ? settledEbitda : null;
 
-  const settledBaseExpenses = isCogsConfigured
-    ? Number((baseAdSpend + settledCogs + baseShipping + basePgFee + baseCheckoutFee + manualOperatingOverheads).toFixed(2))
+  const settledBaseExpenses = (isCogsConfigured && feesKnown)
+    ? Number((totalAdSpend + settledCogs + baseShipping + basePgFee + baseCheckoutFee + manualOperatingOverheads).toFixed(2))
     : null;
 
   // Deprecated netPat field maintained for backward compatibility pointing to cash profit after GST
@@ -1138,44 +1159,48 @@ export function calculateUnifiedFinancials(group, baselineRate = null, historica
     ? Number(prod.landed_cogs) 
     : (prod.sourcing_cost != null && !isNaN(Number(prod.sourcing_cost))) 
     ? Number(prod.sourcing_cost) 
-    : (group.deliveredUnits > 0 && settledCogs ? (settledCogs / group.deliveredUnits) : 0);
+    : (group.deliveredUnits > 0 && settledCogs ? (settledCogs / group.deliveredUnits) : null);
 
   if (hasValidBaseline && group.placedOrders > 0) {
     projectedDeliveredOrders = Math.round(group.placedOrders * baselineRate);
     projectedDeliveredUnits = Math.round(group.placedUnits * baselineRate);
-    projectedGrossRev = Number((group.placedGmv * baselineRate).toFixed(2));
+    projectedGrossRev = Number(((group.placedGmv - group.prepaidRefundedGmv) * baselineRate).toFixed(2));
     projectedBaseNetRev = isGstConfigured ? Number((projectedGrossRev / (1 + productGstSlab)).toFixed(2)) : null;
     projectedOutputGst = isGstConfigured ? Number((projectedGrossRev - projectedBaseNetRev).toFixed(2)) : null;
-    projectedCogs = (isCogsConfigured || effectiveUnitCogs > 0) 
+    projectedCogs = effectiveUnitCogs != null 
       ? Number((projectedDeliveredUnits * effectiveUnitCogs).toFixed(2)) 
       : null;
     projectedDelRate = Number((baselineRate * 100).toFixed(1));
   }
 
-  const fallbackShippingRate = financialConfig?.defaultShippingCost ?? 0;
+  const fallbackShippingRate = financialConfig?.defaultShippingCost ?? null;
   const avgForwardFreight = group.placedOrders > 0 && actualShipping > 0 ? (actualShipping / Math.max(1, group.placedOrders)) : fallbackShippingRate;
-  const projectedForwardFreight = Number((group.placedOrders * avgForwardFreight).toFixed(2));
-  const expRtoCount = group.placedOrders > 0 ? Math.max(0, group.placedOrders - projectedDeliveredOrders) : 0;
-  const projectedRtoFreight = Number((expRtoCount * fallbackShippingRate).toFixed(2));
-  const projectedTotalShipping = Number((projectedForwardFreight + projectedRtoFreight).toFixed(2));
-  const projectedBaseShipping = Number((projectedTotalShipping / 1.18).toFixed(2));
-  const activePgRate = financialConfig?.pgFeeRate ?? 0.02;
-  const activeCheckoutRate = financialConfig?.magicCheckoutFeeRate ?? 0.0065;
-  const projectedPgFee = mode === 'Prepaid' ? Number((group.placedGmv * activePgRate).toFixed(2)) : 0;
-  const projectedCheckoutFee = mode === 'COD' ? Number((group.placedGmv * activeCheckoutRate).toFixed(2)) : 0;
-  const projectedDirectCosts = Number((projectedBaseShipping + projectedPgFee + projectedCheckoutFee).toFixed(2));
+  const expRtoCount = group.placedOrders > 0 ? Math.max(0, group.placedOrders - (projectedDeliveredOrders ?? 0)) : 0;
+  const hasProjectedFreightInputs = avgForwardFreight !== null && (expRtoCount === 0 || fallbackShippingRate !== null);
+  const projectedForwardFreight = hasProjectedFreightInputs ? Number((group.placedOrders * avgForwardFreight).toFixed(2)) : null;
+  const projectedRtoFreight = hasProjectedFreightInputs ? Number((expRtoCount * (fallbackShippingRate ?? 0)).toFixed(2)) : null;
+  const projectedTotalShipping = hasProjectedFreightInputs ? Number((projectedForwardFreight + projectedRtoFreight).toFixed(2)) : null;
+  const projectedBaseShipping = hasProjectedFreightInputs ? Number((projectedTotalShipping / 1.18).toFixed(2)) : null;
+  const activePgRate = prod.pg_fee_rate ?? financialConfig?.pgFeeRate ?? null;
+  const activeCheckoutRate = prod.magic_checkout_fee_rate ?? financialConfig?.magicCheckoutFeeRate ?? null;
+  // Same bases as the settled fees: PG on eligible prepaid GMV, checkout on all placed GMV
+  const projectedPgFee = group.eligiblePrepaidPlacedGmv <= 0 ? 0 : (activePgRate === null ? null : Number((group.eligiblePrepaidPlacedGmv * activePgRate).toFixed(2)));
+  const projectedCheckoutFee = group.placedGmv <= 0 ? 0 : (activeCheckoutRate === null ? null : Number((group.placedGmv * activeCheckoutRate).toFixed(2)));
+  const projectedDirectCosts = (projectedBaseShipping === null || projectedPgFee === null || projectedCheckoutFee === null)
+    ? null
+    : Number((projectedBaseShipping + projectedPgFee + projectedCheckoutFee).toFixed(2));
 
-  const projectedNetGstPayable = isGstConfigured ? Math.max(0, Number(((projectedOutputGst || 0) - totalItc).toFixed(2))) : null;
+  const projectedNetGstPayable = isGstConfigured ? Number(((projectedOutputGst || 0) - totalItc).toFixed(2)) : null;
 
   if (hasValidBaseline && (isFinancialConfigured || effectiveUnitCogs > 0) && projectedCogs !== null) {
     projectedCm1 = projectedBaseNetRev !== null ? Number((projectedBaseNetRev - projectedCogs).toFixed(2)) : null;
-    projectedCm2 = projectedCm1 !== null ? Number((projectedCm1 - projectedDirectCosts).toFixed(2)) : null;
-    projectedCm3 = projectedCm2 !== null ? Number((projectedCm2 - baseAdSpend).toFixed(2)) : null;
+    projectedCm2 = (projectedCm1 !== null && projectedDirectCosts !== null) ? Number((projectedCm1 - projectedDirectCosts).toFixed(2)) : null;
+    projectedCm3 = projectedCm2 !== null ? Number((projectedCm2 - totalAdSpend).toFixed(2)) : null;
     projectedEbitda = projectedCm3 !== null ? Number((projectedCm3 - manualOperatingOverheads).toFixed(2)) : null;
-    projectedCashProfitAfterGst = projectedEbitda !== null ? Number((projectedEbitda - (projectedNetGstPayable || 0)).toFixed(2)) : null;
+    projectedCashProfitAfterGst = (projectedEbitda !== null && projectedNetGstPayable !== null) ? projectedEbitda : null;
     projectedNetPat = projectedCashProfitAfterGst;
 
-    const projectedBaseExpenses = Number((baseAdSpend + projectedCogs + projectedDirectCosts + manualOperatingOverheads).toFixed(2));
+    const projectedBaseExpenses = projectedDirectCosts === null ? null : Number((totalAdSpend + projectedCogs + projectedDirectCosts + manualOperatingOverheads).toFixed(2));
     projectedRoi = (projectedBaseExpenses > 0 && projectedNetPat !== null) 
       ? Number(((projectedNetPat / projectedBaseExpenses) * 100).toFixed(1)) 
       : null;
@@ -1184,10 +1209,10 @@ export function calculateUnifiedFinancials(group, baselineRate = null, historica
     projectedCogs = 0;
     projectedCm1 = 0;
     projectedCm2 = 0;
-    projectedCm3 = Number((-baseAdSpend).toFixed(2));
-    projectedEbitda = Number((-baseAdSpend).toFixed(2));
-    projectedCashProfitAfterGst = Number((-baseAdSpend).toFixed(2));
-    projectedNetPat = Number((-baseAdSpend).toFixed(2));
+    projectedCm3 = Number((-totalAdSpend).toFixed(2));
+    projectedEbitda = Number((-totalAdSpend - manualOperatingOverheads).toFixed(2));
+    projectedCashProfitAfterGst = projectedEbitda;
+    projectedNetPat = projectedEbitda;
     projectedRoi = -100.0;
   }
 
@@ -1220,6 +1245,7 @@ export function calculateUnifiedFinancials(group, baselineRate = null, historica
       deliveredUnits: settledDeliveredUnits,
       delRate: settledDelRate,
       grossRevenue: settledGrossRev,
+      refunds: Number((group.refundedGmv || 0).toFixed(2)),
       baseNetRevenue: settledBaseNetRev,
       cogs: settledCogs,
       cm1: settledCm1,
@@ -1266,10 +1292,10 @@ export function calculateUnifiedFinancials(group, baselineRate = null, historica
       ebitda: hasValidBaseline ? projectedEbitda : null,
       shipping: projectedTotalShipping,
       baseShipping: projectedBaseShipping,
-      pgFees: settledPgFee,
-      basePgFees: basePgFee,
-      checkoutFees: settledCheckoutFee,
-      baseCheckoutFees: baseCheckoutFee,
+      pgFees: projectedPgFee === null ? null : Number((projectedPgFee * (1 + feeTaxRate)).toFixed(2)),
+      basePgFees: projectedPgFee,
+      checkoutFees: projectedCheckoutFee === null ? null : Number((projectedCheckoutFee * (1 + feeTaxRate)).toFixed(2)),
+      baseCheckoutFees: projectedCheckoutFee,
       outputGst: projectedOutputGst,
       provisionalManagementItc: totalItc,
       statutoryClaimableItc: null,

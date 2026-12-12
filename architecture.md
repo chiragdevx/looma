@@ -165,7 +165,7 @@ LOOMA adheres to strict double-entry and contribution-margin financial identitie
 
 ### Metric Hierarchy & Waterfall:
 1. **Gross Placed GMV**: Total commercial order value before cancellations/RTOs.
-2. **Delivered GMV**: Revenue from orders with terminal status `DELIVERED`.
+2. **Delivered GMV**: Customer-paid order value (including shipping charged to the customer) from orders with terminal status `DELIVERED`, net of Shopify customer refunds on those lines.
 3. **Base Net Revenue (Revenue Ex-GST)**:  
    $$\text{Base Net Revenue} = \frac{\text{Delivered GMV}}{1 + \text{Product GST Slab}}$$
 4. **Landed COGS (Delivered Units)**:  
@@ -175,15 +175,17 @@ LOOMA adheres to strict double-entry and contribution-margin financial identitie
 6. **Direct Fulfillment Costs**:
    - **Projected P&L (Forward Cohort Economics)**: Projected freight is evaluated from store-historical average shipping costs per SKU ($\text{Projected Freight} = \text{Placed Orders} \times \text{SKU Historical Average Cost}$).
    - **Live Actuals P&L (Settled Transaction Ledger - Solution A)**: Shipping charges reflect actual shipments dispatched/manifested during the selected date window (`awb_assign_date` or `order_date` fallback in `[startDate, endDate]`), capturing all packages physically dispatched on that date regardless of order placement date. Multi-item AWB freight charges are unit-proportionally apportioned across line items ($\text{fraction}_i = q_i / \sum q_j$), guaranteeing 100% mathematical reconciliation ($\sum \text{Product Shipping} \equiv \text{Portfolio Shipping}$ down to ₹0.00).
-7. **Payment Processing & Checkout Fees**: Payment gateway base fees (e.g. 2% on prepaid) and Fast/Magic Checkout fees (e.g. 0.65% on placed GMV).
+7. **Payment Processing & Checkout Fees**: Payment gateway fees on eligible prepaid GMV and Fast/Magic Checkout fees on all placed GMV, at the product rate or else the workspace rate. A missing rate keeps the fee and every margin below it `null`.
 8. **Contribution Margin 2 (CM2)**:  
    $$\text{CM2} = \text{CM1} - \text{Fulfillment Costs} - \text{Payment Fees}$$
+   Fulfillment costs and fees are deducted before GST when the courier GST split is verified (claimable input credit); without a verified split the billed courier amount is the cost.
 9. **Direct Marketing Spend (Ad Spend incl. 18% GST)**: Performance advertising spend (Meta Ads, Google Ads). In India, marketing platforms invoice statutory 18% GST on top of base media spend ($\text{Total Ad Spend} = \text{Base Spend} \times 1.18$). Both Projected P&L and Live Actuals deduct the full billed ad spend (inclusive of 18% GST) to calculate Contribution Margin 3 (CM3) and Operating EBITDA, reflecting true cash outflow from bank accounts, while preserving pre-tax base spend and 18% Input Tax Credit (ITC) for balance sheet GST reconciliation.
 10. **Contribution Margin 3 / EBITDA**:  
     $$\text{CM3 / EBITDA} = \text{CM2} - \text{Total Billed Ad Spend (incl. 18\% GST)}$$
 11. **Operating Overhead**: Allocated manual costs (rent, payroll, tools, agency fees).
 12. **EBIT / Operating Profit**: $\text{EBITDA} - \text{Depreciation/Amortization} - \text{Overhead}$.
-13. **Taxes & Net Profit (PAT)**: Net GST payable is balance sheet tax reconciliation ($\text{Output GST} - \text{ITC}$). The P&L displays estimated Meta GST from the canonical pre-tax ad calculation and keeps it outside statutory credits. Statutory Meta input credit requires verified billing evidence. PAT is calculated only when tax liabilities are explicitly configured.
+13. **GST Pass-Through**: Output GST on sales and claimable input GST are excluded from revenue and costs, so net GST payable is never deducted from these margins again. Cash profit after settling GST equals EBITDA. Meta GST is a billed cost, not input credit.
+14. **Taxes & Net Profit (PAT)**: Net GST payable is balance sheet tax reconciliation ($\text{Output GST} - \text{ITC}$). The P&L displays estimated Meta GST from the canonical pre-tax ad calculation and keeps it outside statutory credits. Statutory Meta input credit requires verified billing evidence. PAT is calculated only when tax liabilities are explicitly configured.
 
 ---
 
@@ -192,7 +194,7 @@ LOOMA adheres to strict double-entry and contribution-margin financial identitie
 | Dimension | Live Actuals Ledger | Projected Economics Model |
 | :--- | :--- | :--- |
 | **Purpose** | Real-time event ledger & settled performance | Forward-looking unit economics & daily forecasting |
-| **Revenue Basis** | **Shopify Orders Received** (Gross Placed GMV); Net Sales = Gross Sales − RTO Reversals | Placed GMV $\times$ Projected Delivery Rate |
+| **Revenue Basis** | **Shopify Orders Received** (Gross Placed GMV); Net Sales = Gross Sales − COD RTO Reversals − Customer Refunds; margins use Net Sales ÷ (1 + GST slab) | Placed GMV $\times$ Projected Delivery Rate (prepaid net of refunds); margins use the ex-GST value |
 | **Freight Basis** | Actual deductions from `shiprocket_ledger`/`passbook` | Courier zone matrix / historical average shipping cost |
 | **Ad Spend Basis** | Actual ingested `meta_insights` spend | Actual ingested `meta_insights` spend |
 | **In-Transit Orders** | Included in Gross Sales & Net Sales as active orders until RTO occurs; WIP tracked | Modeled to terminal delivery using Delivery Rate Engine |
@@ -420,6 +422,8 @@ graph TD
 ---
 
 ## 19. Architecture Change Log
+
+- **2026-12-12** — Superseded Option B (2026-09-07). Both P&L engines recognize revenue ex-GST at the product slab, deduct Meta spend including 18% GST, deduct courier cost before verified courier GST, and no longer subtract net GST payable from ex-GST profit. Shopify refunds are ingested per order line (`shopify_orders.refunded_amount`) and reduce delivered and net sales once; a COD RTO already reversed is not reduced again. Missing fee rates, delivery fallbacks and freight averages remain `null` instead of borrowed constants. Order lines resolve to catalog products by Shopify variant before SKU.
 
 - **2026-12-11** — The P&L displays the calculated Meta GST estimate separately from statutory credit and no longer calculates GST on tax-inclusive ad spend.
 

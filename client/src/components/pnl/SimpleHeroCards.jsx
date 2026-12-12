@@ -36,6 +36,7 @@ export default function SimpleHeroCards({
   shipping = 0,
   adSpend = 0,
   fees = 0,
+  salesGst = 0,
   overheads = 0,
   rawOverheads = 0,
   overheadsByCategory = {},
@@ -62,6 +63,7 @@ export default function SimpleHeroCards({
   const shippingShare = Math.max(0, Number(((shipping / safeTotalCosts) * 100).toFixed(1)));
   const adShare = Math.max(0, Number(((adSpend / safeTotalCosts) * 100).toFixed(1)));
   const feesShare = Math.max(0, Number(((fees / safeTotalCosts) * 100).toFixed(1)));
+  const salesGstShare = Math.max(0, Number((((salesGst ?? 0) / safeTotalCosts) * 100).toFixed(1)));
   const overheadsShare = Math.max(0, Number(((overheads / safeTotalCosts) * 100).toFixed(1)));
 
   const activeCatKeys = Object.keys(overheadsByCategory || {}).filter(k => (overheadsByCategory[k] || 0) > 0);
@@ -215,8 +217,8 @@ export default function SimpleHeroCards({
             </div>
             <p className="text-xs text-[var(--text-muted)] font-medium leading-relaxed">
               {includeFixedExpenses
-                ? 'Total cash spent on making goods, boxes, courier shipping, and performance ads.'
-                : 'Direct variable expenses: product manufacturing, packaging, shipping, payment fees, and ads.'}
+                ? 'Total cash spent on making goods, boxes, courier shipping, performance ads, and GST remitted on sales.'
+                : 'Direct variable expenses: product manufacturing, packaging, shipping, payment fees, ads, and GST on sales.'}
             </p>
           </div>
 
@@ -230,6 +232,7 @@ export default function SimpleHeroCards({
                   : courierExpense,
                 ['Advertising', adsUnavailable ? null : adSpend],
                 ['Payment fees', salesUnavailable ? null : fees],
+                ['GST on sales', salesGst],
                 ...(includeFixedExpenses ? [['Overheads', overheads]] : [])
               ].map(([label, value]) => (
                 <div key={label} className="flex justify-between gap-2"><dt>{label}</dt><dd className="font-mono">{money(value)}</dd></div>
@@ -241,6 +244,7 @@ export default function SimpleHeroCards({
               <div className="bg-cyan-500 h-full transition-all" style={{ width: `${shippingShare}%` }} title={`Courier Shipping (${shippingShare}%)`} />
               <div className="bg-purple-500 h-full transition-all" style={{ width: `${adShare}%` }} title={`Meta Ads (${adShare}%)`} />
               <div className="bg-amber-500 h-full transition-all" style={{ width: `${feesShare}%` }} title={`Gateways & Fees (${feesShare}%)`} />
+              <div className="bg-slate-400 h-full transition-all" style={{ width: `${salesGstShare}%` }} title={`GST on Sales (${salesGstShare}%)`} />
               {overheadsShare > 0 && (
                 <div className="bg-slate-500 h-full transition-all" style={{ width: `${overheadsShare}%` }} title={`${singleCatName} (${overheadsShare}%)`} />
               )}

@@ -140,6 +140,7 @@ function initSqliteSchema(db) {
       tags TEXT DEFAULT '',
       cancelled_at TEXT,
       cancel_reason TEXT,
+      refunded_amount REAL,
       created_at TEXT NOT NULL
     );
 
@@ -763,6 +764,7 @@ async function initPostgresSchema(pool) {
         line_item_id VARCHAR(255),
         cancelled_at TIMESTAMPTZ,
         cancel_reason VARCHAR(255),
+        refunded_amount DOUBLE PRECISION,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
@@ -1162,6 +1164,7 @@ async function initPostgresSchema(pool) {
         ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS tags TEXT DEFAULT '';
         ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
         ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS cancel_reason VARCHAR(255);
+        ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS refunded_amount DOUBLE PRECISION;
         ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(255);
         ALTER TABLE shiprocket_ledger ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(255);
         ALTER TABLE meta_insights ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(255);
