@@ -60,6 +60,8 @@
 
 ## Recently Completed Milestones
 
+1. **2026-12-12** — Personal production deployment: Vercel Hobby project `looma` (region `sin1`) at https://looma-kappa-two.vercel.app backed by Neon project `looma` (Singapore, PostgreSQL 17) seeded from local `looma_dev`. Signup restricted to the owner email; dev auth bypass off; secrets live only in Vercel environment variables. Deploys run from the Vercel CLI (`vercel deploy --prod`) because the Vercel GitHub app is not installed.
+
 1. **2026-12-12** — P&L end-to-end correction (both engines + P&L UI): ex-GST revenue at product slab (Option B superseded), Meta spend incl. 18% GST in CM3 and excluded from ITC, courier cost before verified courier GST, net GST no longer double-deducted from profit, Shopify refunds ingested (`shopify_orders.refunded_amount`) and applied once, cancelled orders excluded, variant-first product matching (no blank-SKU ghosts), missing fee/COGS/GST/freight/delivery inputs stay `null` (borrowed constants removed), projected fee outputs fixed, UI shows GST on sales and no longer rebuilds profit client-side. Shopify catalog synced for `the-fit-company` (6 products, 170 orders).
 
 1. **2026-12-12** — Shopify Dev Dashboard apps (Client ID + Secret, 24-hour renewing token) can be connected from the Advanced tab of the Connect Shopify dialog. The managed-token scope check now accepts any `read_*` scope and still rejects write scopes. Local store connected and synced (45 orders).
