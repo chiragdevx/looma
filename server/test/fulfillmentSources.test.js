@@ -131,6 +131,7 @@ test('chat routes a named fulfillment provider or the combined report', () => {
 
 test('RTO NDR stays on the return leg and delivered RTO is final', () => {
   assert.equal(lorrigoStatus({ status: 'RTO_NDR', bucket: 'NDR' }), 'ACTIVE_RTO');
+  assert.equal(lorrigoStatus({ status: 'RTO_IN_TRANSIT' }), 'ACTIVE_RTO');
   assert.equal(lorrigoStatus({ status: 'RTO_DELIVERED' }), 'FINAL_RTO');
   assert.equal(lorrigoStatus({ status: 'DELIVERED' }), 'DELIVERED');
   assert.equal(lorrigoStatus({ status: 'UNFAMILIAR' }), 'UNKNOWN');

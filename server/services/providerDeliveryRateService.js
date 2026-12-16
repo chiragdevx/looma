@@ -13,8 +13,8 @@ const statusFields = {
 
 function summarizeOrders(orders) {
   const pipeline = Object.fromEntries(Object.values(statusFields).map(key => [key, 0]));
-  const cod = { orders: 0, delivered: 0, rto: 0, ndr: 0 };
-  const prepaid = { orders: 0, delivered: 0, rto: 0, ndr: 0 };
+  const cod = { orders: 0, delivered: 0, rto: 0, finalRto: 0, ndr: 0 };
+  const prepaid = { orders: 0, delivered: 0, rto: 0, finalRto: 0, ndr: 0 };
   for (const order of orders) {
     const field = statusFields[order.status] || 'unknown';
     pipeline[field]++;
@@ -22,7 +22,8 @@ function summarizeOrders(orders) {
     if (!group) continue;
     group.orders++;
     if (field === 'delivered') group.delivered++;
-    if (field === 'finalRto') group.rto++;
+    if (field === 'activeRto' || field === 'finalRto') group.rto++;
+    if (field === 'finalRto') group.finalRto++;
     if (field === 'ndr') group.ndr++;
   }
   for (const group of [cod, prepaid]) {
@@ -36,10 +37,10 @@ function summarizeOrders(orders) {
   pipeline.activeNdr = pipeline.ndr;
   pipeline.new = pipeline.unfulfilled;
   pipeline.total = orders.length;
-  const eligible = pipeline.delivered + pipeline.finalRto;
+  const eligible = pipeline.delivered + pipeline.rto;
   const blended = {
     eligible, deliveryRate: percentage(pipeline.delivered, eligible),
-    orders: pipeline.total, delivered: pipeline.delivered, rto: pipeline.finalRto, ndr: pipeline.ndr,
+    orders: pipeline.total, delivered: pipeline.delivered, rto: pipeline.rto, finalRto: pipeline.finalRto, ndr: pipeline.ndr,
     expectedDelivered: pipeline.delivered
   };
   return { pipeline, cod, prepaid, blended };
@@ -105,8 +106,8 @@ function describeGroup(group) {
     mode: 'AUTO', state: group.deliveryRate === null ? 'INSUFFICIENT_DATA' : 'AUTO_VERIFIED',
     provenance: 'DYNAMIC_LOGISTICS', deliveryRate: group.deliveryRate,
     canonicalDeliveryRate: group.deliveryRate, activeDeliveryRate: group.deliveryRate,
-    ordersCount: group.orders, deliveredOrders: group.delivered,
-    finalRtoOrders: group.rto, activeNdrOrders: group.ndr
+    ordersCount: group.orders, eligibleOrders: group.eligible, deliveredOrders: group.delivered,
+    rtoOrders: group.rto, finalRtoOrders: group.finalRto, activeNdrOrders: group.ndr
   };
 }
 

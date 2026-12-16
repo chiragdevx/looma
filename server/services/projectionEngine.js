@@ -67,7 +67,7 @@ export async function computeDualLedger({ startDate, endDate, productId = null, 
           rate: prodRate.cod.canonicalDeliveryRate,
           mode: prodRate.cod.mode || prodRate.cod.state,
           state: prodRate.cod.state,
-          terminalOrders: useProviderCohort ? prodRate.cod.deliveredOrders + prodRate.cod.finalRtoOrders : prodRate.cod.lifetimeTerminalOrders || 0,
+          terminalOrders: useProviderCohort ? prodRate.cod.eligibleOrders : prodRate.cod.lifetimeTerminalOrders || 0,
           threshold: useProviderCohort ? null : 50
         };
       } else if (mode === 'Prepaid' && prodRate.prepaid) {
@@ -78,7 +78,7 @@ export async function computeDualLedger({ startDate, endDate, productId = null, 
           rate: prodRate.prepaid.canonicalDeliveryRate,
           mode: prodRate.prepaid.mode || prodRate.prepaid.state,
           state: prodRate.prepaid.state,
-          terminalOrders: useProviderCohort ? prodRate.prepaid.deliveredOrders + prodRate.prepaid.finalRtoOrders : prodRate.prepaid.lifetimeTerminalOrders || 0,
+          terminalOrders: useProviderCohort ? prodRate.prepaid.eligibleOrders : prodRate.prepaid.lifetimeTerminalOrders || 0,
           threshold: useProviderCohort ? null : 50
         };
       } else {

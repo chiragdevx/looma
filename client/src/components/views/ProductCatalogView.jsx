@@ -1822,7 +1822,7 @@ export default function ProductCatalogView({ initialTab = 'catalog', onSyncShopi
               <span className="text-xs font-bold text-[var(--text-secondary)] uppercase tracking-wider">
                 Delivery Rate
               </span>
-              <InfoTooltip text={deliveryCoverage ? 'Delivered orders divided by delivered orders plus completed returns.' : 'Expected delivery rate for eligible orders in the selected period.'} />
+              <InfoTooltip text="Delivered orders divided by delivered orders plus RTOs, including returns in progress." />
             </div>
             <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
               <Truck className="h-4 w-4" />
@@ -1838,12 +1838,12 @@ export default function ProductCatalogView({ initialTab = 'catalog', onSyncShopi
               <TrendIndicator value={deliveryData?.blendedWeeklyChange} isGoodWhen="up" />
             </div>
             <p className="text-xs text-[var(--text-muted)] mt-1 font-medium">
-              {deliveryReportUnavailable ? 'Not Available' : deliveryCoverage ? `${deliveryData?.portfolioStats?.blended?.eligible ?? 0} orders with a confirmed outcome.` : 'Expected rate across eligible orders in the selected period.'}
+              {deliveryReportUnavailable ? 'Not Available' : `${deliveryData?.portfolioStats?.blended?.eligible ?? 0} delivered or RTO orders.`}
             </p>
           </div>
           <div className="pt-2 border-t border-[var(--border)]/50 flex items-center justify-between text-xs text-[var(--text-muted)] font-medium">
             <span>Delivered: <strong className="text-[var(--text-primary)]">{deliveryCount(deliveryData?.portfolioStats?.delivered ?? deliveryTotals.deliveredCount ?? 0)}</strong></span>
-            <span>{deliveryCoverage ? 'Completed returns' : 'RTO'}: <strong className="text-[var(--text-primary)]">{deliveryCount(deliveryData?.portfolioStats?.finalRto ?? deliveryData?.portfolioStats?.rto ?? deliveryTotals.rtoCount ?? 0)}</strong></span>
+            <span>RTO: <strong className="text-[var(--text-primary)]">{deliveryCount(deliveryData?.portfolioStats?.rto ?? deliveryTotals.rtoCount ?? 0)}</strong></span>
             <span>Rate: <strong className="text-emerald-600 dark:text-emerald-400">{deliveryReportUnavailable || deliveryData?.portfolioStats?.blended?.deliveryRate == null ? 'Not Available' : `${Number(deliveryData.portfolioStats.blended.deliveryRate).toFixed(1)}%`}</strong></span>
           </div>
         </div>
@@ -2483,18 +2483,18 @@ export default function ProductCatalogView({ initialTab = 'catalog', onSyncShopi
                                   <div className="flex justify-between items-center py-0.5 border-b border-[var(--border)]/50">
                                     <span className="text-[var(--text-muted)]">Total Delivered:</span>
                                     <span className="font-semibold text-[var(--text-primary)]">
-                                      {(codCalc.delivered || 0) + (prepCalc.delivered || 0)} <span className="text-[10px] text-[var(--text-muted)] font-normal">(COD {codCalc.delivered || 0} + Prep {prepCalc.delivered || 0})</span>
+                                      {blendCalc.delivered ?? ((codCalc.delivered || 0) + (prepCalc.delivered || 0))}
                                     </span>
                                   </div>
                                   <div className="flex justify-between items-center py-0.5 border-b border-[var(--border)]/50">
-                                    <span className="text-[var(--text-muted)]">Total Closed Orders:</span>
+                                    <span className="text-[var(--text-muted)]">Eligible Orders:</span>
                                     <span className="font-semibold text-[var(--text-primary)]">
-                                      {blendCalc.eligible ?? 0} <span className="text-[10px] text-[var(--text-muted)] font-normal">(COD {codCalc.eligible || 0} + Prep {prepCalc.eligible || 0})</span>
+                                      {blendCalc.eligible ?? 0}
                                     </span>
                                   </div>
                                   <div className="flex justify-between items-center py-0.5 text-[11px] text-[var(--text-secondary)] font-mono">
                                     <span>Formula:</span>
-                                    <span>{blendCalc.eligible > 0 ? `${(codCalc.delivered || 0) + (prepCalc.delivered || 0)} / ${blendCalc.eligible} × 100` : 'No eligible records'}</span>
+                                    <span>{blendCalc.eligible > 0 ? `${blendCalc.delivered ?? ((codCalc.delivered || 0) + (prepCalc.delivered || 0))} / ${blendCalc.eligible} × 100` : 'No eligible records'}</span>
                                   </div>
                                 </div>
                               </div>

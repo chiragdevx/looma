@@ -366,7 +366,7 @@ export function DeliveryRateHistoryModal({ isOpen, onClose, sku = null, skuName 
         <div className="p-4 border-t border-[var(--border)] bg-[var(--surface-subtle)]/60 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--text-muted)] shrink-0">
           <div className="flex items-center gap-2">
             {snapshotMode === 'OBSERVED'
-              ? <span>Observed rates use delivery and completed return outcomes reported by the selected sources.</span>
+              ? <span>Observed rates use deliveries and RTOs, including returns in progress, reported by the selected sources.</span>
               : <>
                   <Lock className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                   <span><strong>Locked (FROZEN)</strong> covers finalized months with 0 unresolved orders. <strong>Live</strong> tracks the current month.</span>

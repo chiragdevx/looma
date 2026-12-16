@@ -855,7 +855,7 @@ export async function getWeeklyDeliveryRateTrends(tenantId = 'buddhaji', ndrAssu
 
     if (shipBucket === CANONICAL_SHIPMENT_STATUS.DELIVERED) {
       bucket.delivered++;
-    } else if (shipBucket === CANONICAL_SHIPMENT_STATUS.FINAL_RTO) {
+    } else if (shipBucket === CANONICAL_SHIPMENT_STATUS.FINAL_RTO || shipBucket === CANONICAL_SHIPMENT_STATUS.ACTIVE_RTO) {
       bucket.rto++;
     }
   }

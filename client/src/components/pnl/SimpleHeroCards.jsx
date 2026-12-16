@@ -111,7 +111,7 @@ export default function SimpleHeroCards({
             <p className="text-xs text-[var(--text-muted)] font-medium leading-relaxed">
               {isProjected
                 ? historicalDeliveryWindow?.completedOrders > 0
-                  ? `Estimated using ${historicalDeliveryWindow.completedOrders.toLocaleString('en-IN')} completed delivery and return outcomes over 90 days.`
+                  ? `Estimated using ${historicalDeliveryWindow.completedOrders.toLocaleString('en-IN')} delivered and RTO orders over 90 days, including returns in progress.`
                   : 'Estimated future cash realized upon complete delivery at canonical rate.'
                 : 'Total sales recorded by Shopify for all orders received in this timeframe.'}
             </p>

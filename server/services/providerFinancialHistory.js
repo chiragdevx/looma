@@ -117,7 +117,7 @@ export function projectFreightByOrder({ selectedOrders, fullBasketRows, productK
 }
 
 function qualifiedProductRate(group) {
-  return group && group.deliveredOrders + group.finalRtoOrders >= THRESHOLD_TERMINAL_ORDERS
+  return group && group.eligibleOrders >= THRESHOLD_TERMINAL_ORDERS
     ? group.canonicalDeliveryRate
     : null;
 }

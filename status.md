@@ -6,7 +6,7 @@
 ---
 
 ### Last Updated
-**2026-12-11**
+**2026-12-16**
 
 ---
 
@@ -36,6 +36,7 @@
 ## Current Known Issues / Backlog
 
 - P&L backlog: the delivery-rate engine (`productDeliveryRateService.getTenantDeliveryFallbacks`) still defaults to 50% COD / 100% prepaid and reads unprefixed global `settings`; the marketing break-even ROAS card in `intelligenceReadService.js` uses fixed 1.85/2.65 ROAS and 0.5 prepaid share; refunded units are not credited back to COGS (restock unknown). 21 pre-existing failures across delivery-rate, channel audit, payment classification, Shiprocket retention and Shopify ingestion suites are unchanged.
+- Delivery regression check on 2026-12-16: three database-dependent Shiprocket hard gates failed on local S336 variant count and missing expected S533/delivered shipment volumes. The focused provider tests and 43 financial identity assertions passed.
 - The Fit Company P&L needs landed COGS, packaging cost and GST slab for its 6 synced products, plus payment-gateway and checkout fee rates, before margins can be computed.
 - [ ] **The Fit Company payment and courier settlement** — Shopify returned 47 COD orders and 9 Razorpay payments for November 12–December 11. Shopify Admin's order transaction fee field is for Shopify Payments. The signed-in Test cost list has two seeded defaults from December 7: 2% when the Shopify order tag does not contain COD (9 matches) and 0.65% when it contains Magic (56 matches). Neither is a confirmed merchant rate. The fee preview counts distinct orders but takes only the first matching Shopify item amount on orders with multiple items. The combined projection bypasses Dynamic Cost rules and uses COD to determine checkout fee eligibility. Projected fees and final profit remain unavailable. The user will supply Razorpay as a Dynamic Cost. Actual Razorpay fees, any separate Shopify bill charges, and itemized courier tax require records from the billing providers.
 - [ ] **The Fit Company delivery coverage** — November 12–December 11 has 56 Shopify orders. Shopify reports 24 unfulfilled lines without tracking; all 32 tracked lines were located in Lorrigo. Four have OUT_FOR_PICKUP, which LOOMA has not classified yet, and two have CANCELLED_SHIPMENT while Shopify still says fulfilled. These account for the 30 unverified lines. One shipment is delivered. The orders query also filters by order creation date; Lorrigo supports a separate delivery-date filter. A fixture reproduced a shared-SKU matching gap. [Lorrigo List Orders](https://speeding-trinity-410975.docs.buildwithfern.com/lorrigo-public-api-v2/orders/list-orders.md)
@@ -59,6 +60,8 @@
 ---
 
 ## Recently Completed Milestones
+
+1. **2026-12-16** — Delivery Rates and its projected-rate consumers count active and completed RTOs as failed forward deliveries. Physical returns remain in progress until completed; existing frozen Shiprocket snapshots are unchanged.
 
 1. **2026-12-12** — Team access: invitation links now let logged-out invitees set a password (or sign in to an existing account) and join via `POST /api/auth/invite-join` (token-verified). Admins can add users manually (`POST /api/team/members`, email + temporary password + role); new accounts must change the password at first sign-in (`users.must_change_password`, `POST /api/auth/change-password`), existing accounts are only added to the workspace. Covered by `server/test/teamManualAndInviteJoin.test.js`.
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reconcileFulfillmentActivity } from '../services/fulfillmentReadService.js';
 import { buildObservedDeliveryHistory, buildProviderDeliveryRates, projectScopedDelivery, summarizeProviderNdr } from '../services/providerDeliveryRateService.js';
+import { historicalProviderRates } from '../services/providerFinancialHistory.js';
 
 const shipment = (id, provider, status, payment, details = {}) => ({
   id, provider, orderRef: id, channelId: 'store', date: '2026-11-01',
@@ -10,7 +11,7 @@ const shipment = (id, provider, status, payment, details = {}) => ({
   ...details
 });
 
-test('Overview recalculates rates from deduplicated, closed orders', () => {
+test('Overview counts active and completed returns in deduplicated delivery rates', () => {
   const shiprocket = [shipment('one', 'shiprocket', 'DELIVERED', 'COD')];
   const lorrigo = [
     shipment('one', 'lorrigo', 'IN_TRANSIT', 'COD'),
@@ -20,18 +21,35 @@ test('Overview recalculates rates from deduplicated, closed orders', () => {
   ];
   const ratesFor = records => buildProviderDeliveryRates(reconcileFulfillmentActivity(records, []));
   assert.equal(ratesFor(shiprocket).portfolioStats.blended.deliveryRate, 100);
-  assert.equal(ratesFor(lorrigo).portfolioStats.blended.deliveryRate, 50);
+  assert.equal(ratesFor(lorrigo).portfolioStats.blended.deliveryRate, 33.3);
   const combined = ratesFor([...shiprocket, ...lorrigo]);
   assert.equal(combined.portfolioStats.total, 4);
-  assert.equal(combined.portfolioStats.blended.eligible, 3);
-  assert.equal(combined.portfolioStats.blended.deliveryRate, 66.7);
+  assert.equal(combined.portfolioStats.blended.eligible, 4);
+  assert.equal(combined.portfolioStats.blended.deliveryRate, 50);
   assert.equal(combined.portfolioStats.cod.deliveryRate, 50);
-  assert.equal(combined.portfolioStats.prepaid.deliveryRate, null);
+  assert.equal(combined.portfolioStats.prepaid.deliveryRate, 0);
+  assert.equal(combined.portfolioStats.activeRto, 1);
+  assert.equal(combined.portfolioStats.finalRto, 1);
+  assert.equal(combined.products[0].prepaid.finalRtoOrders, 0);
+  assert.equal(combined.products[0].prepaid.rtoOrders, 1);
   assert.equal(combined.products[0].shopifyOrderMix.unknownOrders, 1);
   assert.equal(combined.products[0].productId, null);
 });
 
-test('observed monthly history keeps active returns open and honors product and payment scope', () => {
+test('fourteen deliveries and nine in-progress returns yield a 60.9% delivery rate', () => {
+  const records = [
+    ...Array.from({ length: 14 }, (_, i) => shipment(`delivered-${i}`, 'shiprocket', 'DELIVERED', 'COD')),
+    ...Array.from({ length: 9 }, (_, i) => shipment(`rto-${i}`, 'lorrigo', 'ACTIVE_RTO', 'COD')),
+    shipment('forward-transit', 'lorrigo', 'IN_TRANSIT', 'COD')
+  ];
+  const report = buildProviderDeliveryRates(reconcileFulfillmentActivity(records, []));
+  assert.equal(report.portfolioStats.blended.eligible, 23);
+  assert.equal(report.portfolioStats.blended.deliveryRate, 60.9);
+  assert.equal(report.productMap.get('BAG').codDeliveryRate, 60.9);
+  assert.equal(report.portfolioStats.finalRto, 0);
+});
+
+test('observed monthly history includes active returns and honors product and payment scope', () => {
   const scoped = reconcileFulfillmentActivity([
     shipment('cod-success', 'shiprocket', 'DELIVERED', 'COD', { date: '2026-10-12' }),
     shipment('cod-cancelled', 'lorrigo', 'ACTIVE_RTO', 'COD', { date: '2026-10-15' }),
@@ -41,7 +59,7 @@ test('observed monthly history keeps active returns open and honors product and 
   ], [], { productId: 'BAG', paymentMode: 'COD' });
   const history = buildObservedDeliveryHistory(scoped, 'BAG');
   assert.deepEqual(history.portfolioHistory.map(month => [month.month, month.totalOrders, month.blendedDeliveryRate]), [
-    ['2026-10', 2, 100], ['2026-11', 1, 0]
+    ['2026-10', 2, 50], ['2026-11', 1, 0]
   ]);
   assert.ok(history.portfolioHistory.every(month => month.status === 'OBSERVED' && month.prepaidRate == null));
   assert.ok(history.productBlendedHistory.every(month => month.sku === 'BAG'));
@@ -70,7 +88,7 @@ test('scoped projections distinguish a missing mode from a confirmed zero rate',
   const rates = reports.productMap.get('BAG');
 
   assert.deepEqual(projectScopedDelivery({ rates, codGmv: 1000, codUnits: 2, prepaidUnits: 2, orders: 4 }), {
-    codRevenue: 0, deliveredUnits: null, deliveredOrders: 0, rtoOrders: 4
+    codRevenue: 0, deliveredUnits: 0, deliveredOrders: 0, rtoOrders: 4
   });
   assert.deepEqual(projectScopedDelivery({ rates: null, codGmv: 0, codUnits: 0, prepaidUnits: 0, orders: 0 }), {
     codRevenue: 0, deliveredUnits: 0, deliveredOrders: 0, rtoOrders: 0
@@ -87,6 +105,20 @@ test('scoped projections distinguish a missing mode from a confirmed zero rate',
   assert.deepEqual(projectScopedDelivery({ rates: verified, codGmv: 799.98, codUnits: 4, prepaidUnits: 2, orders: 6 }), {
     codRevenue: 399.99, deliveredUnits: 4, deliveredOrders: 4, rtoOrders: 2
   });
+});
+
+test('historical projection qualification counts active returns without marking them completed', () => {
+  const records = [
+    ...Array.from({ length: 5 }, (_, i) => shipment(`delivery-${i}`, 'lorrigo', 'DELIVERED', 'COD')),
+    ...Array.from({ length: 5 }, (_, i) => shipment(`return-${i}`, 'lorrigo', 'ACTIVE_RTO', 'COD')),
+    ...Array.from({ length: 10 }, (_, i) => shipment(`other-${i}`, 'lorrigo', 'DELIVERED', 'COD', { products: [{ sku: 'CASE' }] }))
+  ];
+  const rates = buildProviderDeliveryRates(reconcileFulfillmentActivity(records, []));
+  const product = rates.productMap.get('BAG');
+  assert.equal(product.cod.eligibleOrders, 10);
+  assert.equal(product.cod.finalRtoOrders, 0);
+  assert.equal(historicalProviderRates({ rates }, 'BAG').cod.canonicalDeliveryRate, 50);
+  assert.equal(historicalProviderRates({ rates }, 'BAG').blended.canonicalDeliveryRate, 50);
 });
 
 test('NDR recovery requires a timestamped outcome after a delivery exception', () => {
