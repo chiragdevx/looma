@@ -62,9 +62,9 @@
 
 ## Recently Completed Milestones
 
-1. **2026-12-16** — Marketing Cost Rules: Cost & Fee Rules gained category Marketing Costs and basis Delivered Order Value; the P&L deducts them before CM3 and lists each rule in the (i) popovers, Money Spent card and breakdown. Live Neon (`the-fit-company`): added "Marketing commission" 5% from 2026-11-01 (replaced rule "pratham"); replaced "Miscellaneous expenses" with Warehouse rent ₹11,000 and Calling rent ₹3,000 monthly from 2026-11-01. Code not yet deployed.
+1. **2026-12-16** — Marketing Cost Rules: Cost & Fee Rules gained category Marketing Costs and basis Delivered Order Value; the P&L deducts them before CM3 and lists each rule in the (i) popovers, Money Spent card and breakdown. Live Neon (`the-fit-company`): added "Marketing commission" 5% from 2026-11-01 (replaced rule "pratham"); replaced "Miscellaneous expenses" with Warehouse rent ₹11,000 and Calling rent ₹3,000 monthly from 2026-11-01. Deployed to https://looma-kappa-two.vercel.app (commit `f666f97`).
 
-1. **2026-12-16** — Local P&L work lists each operating cost separately in the (i) popovers, the Money Spent card and the Cost & Profit Breakdown; it includes SKU-allocated manual costs in portfolio totals and excludes shared overhead from product-filtered views. Overheads now deduct GST that cannot be claimed as input credit. Manual-cost read errors propagate instead of appearing as zero. Code not yet deployed.
+1. **2026-12-16** — P&L lists each operating cost separately in the (i) popovers, the Money Spent card and the Cost & Profit Breakdown; it includes SKU-allocated manual costs in portfolio totals and excludes shared overhead from product-filtered views. Overheads now deduct GST that cannot be claimed as input credit. Manual-cost read errors propagate instead of appearing as zero. Deployed with `f666f97`.
 
 1. **2026-12-16** — Delivery Rates and its projected-rate consumers count active and completed RTOs as failed forward deliveries. Physical returns remain in progress until completed; existing frozen Shiprocket snapshots are unchanged.
 
