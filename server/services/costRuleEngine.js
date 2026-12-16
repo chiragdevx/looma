@@ -37,7 +37,8 @@ export const PROVIDER_CAPABILITIES = {
     metrics: [
       { id: 'SALES_AMOUNT', label: 'Sales Amount (GMV)', field: 'total_gmv', type: 'CURRENCY' },
       { id: 'ORDER_COUNT', label: 'Order Count', field: 'shopify_order_id', type: 'COUNT' },
-      { id: 'SUBTOTAL_AMOUNT', label: 'Subtotal Amount (Net of Tax)', field: 'subtotal_price', type: 'CURRENCY' }
+      { id: 'SUBTOTAL_AMOUNT', label: 'Subtotal Amount (Net of Tax)', field: 'subtotal_price', type: 'CURRENCY' },
+      { id: 'DELIVERED_SALES', label: 'Delivered Order Value (Marketing Costs only)', field: 'total_gmv', type: 'CURRENCY' }
     ],
     filters: [
       {
@@ -201,6 +202,7 @@ export const COST_CATEGORIES = {
   SHIPPING_ADDONS: 'Shipping Add-ons',
   SOFTWARE_PLATFORM: 'Software & Platforms',
   OPERATING_COSTS: 'Operating Costs',
+  MARKETING: 'Marketing Costs',
   OTHER: 'Other Commercial Costs'
 };
 
@@ -291,6 +293,7 @@ export function generateRuleSummary(rule) {
   let basisName = 'sales';
   if (basis === 'ORDER_COUNT') basisName = 'orders';
   if (basis === 'SUBTOTAL_AMOUNT') basisName = 'subtotal (net of tax)';
+  if (basis === 'DELIVERED_SALES') basisName = 'delivered order value';
   if (basis === 'FREIGHT_AMOUNT') basisName = 'freight';
   if (basis === 'SHIPMENT_COUNT') basisName = 'shipments';
   if (basis === 'SPEND') basisName = 'spend';
@@ -448,6 +451,18 @@ export async function previewCostRule({ tenantId, rule, dateFrom, dateTo }) {
     endStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
     const startObj = new Date(now.getTime() - 29 * 86400000);
     startStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(startObj);
+  }
+
+  if (basis === 'DELIVERED_SALES') {
+    return {
+      success: true,
+      ruleType,
+      dateRange: { start: startStr, end: endStr },
+      rateDisplay: `${ratePercent}%`,
+      estimatedCost: null,
+      summary: generateRuleSummary(rule),
+      note: 'Delivered order value depends on delivery outcomes, so this cost is calculated in the P&L (Projected and Live Actuals) rather than previewed here. It applies only with category Marketing Costs and no filters.'
+    };
   }
 
   // Case 1: Fixed Recurring Cost

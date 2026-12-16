@@ -9,7 +9,8 @@ const SETUP = {
   fees: { label: 'Payment gateway and checkout fee rates', href: '/settings' },
   shipping: { label: 'Courier charges (sync your courier connection)', href: '/connections' },
   deliveryRate: { label: 'Delivered and returned order history (sync couriers)', href: '/connections' },
-  ads: { label: 'Meta Ads spend matched to this product', href: '/connections' }
+  ads: { label: 'Meta Ads spend matched to this product', href: '/connections' },
+  marketing: { label: 'Marketing cost rules that the P&L can calculate', href: '/costs' }
 };
 
 const SOURCE = {
@@ -45,7 +46,11 @@ export function normalizePnl(source = {}, isProjected, assumptions = {}) {
       adBase: s.metaBaseSpend ?? s.baseAdSpend ?? null,
       adGst: s.metaGst ?? s.adGst ?? null,
       ads: s.metaSpend ?? s.adSpend ?? null,
-      overheads: s.operatingOverheads ?? 0,
+      marketing: s.marketingCosts ?? null,
+      marketingBreakdown: s.marketingCostsBreakdown ?? null,
+      unsupportedMarketing: s.unsupportedMarketingRules ?? [],
+      overheads: s.operatingOverheads ?? null,
+      overheadsBreakdown: s.overheadsBreakdown ?? null,
       cm1: s.projectedCm1 ?? null,
       cm2: s.projectedCm2 ?? null,
       cm3: s.projectedCm3 ?? null,
@@ -76,7 +81,11 @@ export function normalizePnl(source = {}, isProjected, assumptions = {}) {
     adBase: s.metaBaseSpend ?? s.baseAdSpend ?? null,
     adGst: s.metaGst ?? s.adGst ?? null,
     ads: s.actualMetaSpend ?? s.metaSpend ?? s.adSpend ?? null,
-    overheads: s.operatingOverheads ?? 0,
+    marketing: s.marketingCosts ?? null,
+    marketingBreakdown: s.marketingCostsBreakdown ?? null,
+    unsupportedMarketing: s.unsupportedMarketingRules ?? [],
+    overheads: s.operatingOverheads ?? null,
+    overheadsBreakdown: s.overheadsBreakdown ?? null,
     cm1: s.cm1Activity ?? s.cm1 ?? null,
     cm2: s.cm2Activity ?? s.cm2 ?? null,
     cm3: s.cm3Activity ?? s.cm3 ?? null,
@@ -94,7 +103,8 @@ function missingFor(n, keys) {
     checkoutFees: SETUP.fees,
     shipping: SETUP.shipping,
     sales: SETUP.deliveryRate,
-    ads: SETUP.ads
+    ads: SETUP.ads,
+    marketing: SETUP.marketing
   };
   const items = keys.filter(key => !isNum(n[key])).map(key => map[key]).filter(Boolean);
   return [...new Map(items.map(item => [item.label, item])).values()];
@@ -250,14 +260,55 @@ function adsCalc(n, isProjected) {
   };
 }
 
+const formatInr = value => `₹${Number(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function overheadDetailRows(n, op) {
+  return (n.overheadsBreakdown ?? []).map((item, index) => ({
+    op: typeof op === 'function' ? op(index) : op,
+    label: item.name || item.category || 'Operating cost',
+    value: item.profitCost ?? item.proratedBase,
+    note: item.nonCreditableTax > 0
+      ? `${formatInr(item.proratedBase)} + ${formatInr(item.nonCreditableTax)} GST not claimable`
+      : item.proratedTax > 0 ? 'Before GST; the GST is claimable input credit' : 'No GST on this cost'
+  }));
+}
+
+// One row per operating cost; the combined total is used only when no itemized list exists.
+function overheadLineRows(n, op) {
+  return n.overheadsBreakdown?.length
+    ? overheadDetailRows(n, op)
+    : [{ op, label: 'Fixed overheads', value: n.overheads }];
+}
+
+// One row per marketing rule; a rule the P&L cannot calculate shows as Not Available.
+function marketingRows(n, op) {
+  if (n.marketingBreakdown?.length) {
+    return n.marketingBreakdown.map(item => ({
+      op,
+      label: item.name || 'Marketing cost',
+      value: item.amount,
+      note: `${item.ratePercent}% of ${formatInr(item.basisAmount)} delivered order value`
+    }));
+  }
+  return n.unsupportedMarketing?.length
+    ? [{ op, label: 'Marketing costs', value: null, note: `Not calculated: ${n.unsupportedMarketing.join(', ')}` }]
+    : [];
+}
+
+const marketingMissing = n => (n.unsupportedMarketing?.length ? ['marketing'] : []);
+
 function overheadsCalc(n, includeFixedExpenses) {
   return {
     title: 'Fixed Overheads',
     meaning: 'Rent, salaries, tools and other fixed costs from Operating Costs, prorated to the days in this period.',
-    formula: 'Σ monthly cost × days in period ÷ days in month + one-time costs in period',
-    rows: [{ op: '=', label: 'Overheads for this period', value: n.overheads }],
-    notes: [includeFixedExpenses ? 'Included in net profit.' : 'The Fixed Costs toggle is off, so this is not deducted from profit.'],
-    status: 'verified',
+    formula: 'Σ (cost before GST + GST you cannot claim) × days in period ÷ days in month + one-time costs in period',
+    rows: [...overheadDetailRows(n, index => (index ? '+' : undefined)), { op: '=', label: 'Overheads for this period', value: n.overheads }],
+    notes: [
+      includeFixedExpenses ? 'Included in net profit.' : 'The Fixed Costs toggle is off, so these costs are not deducted from profit.',
+      n.overheadsBreakdown == null ? 'The itemized cost breakdown is unavailable.' : null,
+      'GST you can claim as input credit is not a cost. Cost & Fee Rules may not all be reflected in this total.'
+    ].filter(Boolean),
+    status: statusFor(false, n.overheads),
     source: 'Operating Costs',
     missing: []
   };
@@ -282,7 +333,8 @@ function profitRows(n, isProjected, includeFixedExpenses) {
       { op: '-', label: 'Courier cost', value: n.shipping },
       { op: '-', label: 'Payment fees', value: sum(n.pgFees, n.checkoutFees) },
       { op: '-', label: 'Advertising incl. GST', value: n.ads },
-      ...(includeFixedExpenses ? [{ op: '-', label: 'Fixed overheads', value: n.overheads }] : []),
+      ...marketingRows(n, '-'),
+      ...(includeFixedExpenses ? overheadLineRows(n, '-') : []),
       { op: '=', label: includeFixedExpenses ? 'Net profit (EBITDA)' : 'Profit before overheads (CM3)', value: result }
     ]
   };
@@ -293,13 +345,18 @@ function profitCalc(n, isProjected, includeFixedExpenses, title) {
   return {
     title: title ?? (includeFixedExpenses ? 'Net Profit' : 'Profit before Overheads'),
     meaning: isProjected
-      ? 'What you expect to keep from this period’s orders once they are delivered and every cost is paid.'
-      : 'What you have kept so far from this period’s orders after every recorded cost.',
-    formula: `Sales − GST on sales − goods − courier − fees − ads${includeFixedExpenses ? ' − overheads' : ''}`,
+      ? 'Estimated profit after the costs shown below.'
+      : 'Profit after the costs shown below; some inputs may be estimates.',
+    formula: `Sales − GST on sales − goods − courier − fees − ads − marketing${includeFixedExpenses ? ' − overheads' : ''}`,
     rows,
+    notes: [
+      includeFixedExpenses ? 'Fixed overheads include GST you cannot claim back.' : 'Fixed overheads are excluded because the Fixed Costs toggle is off.',
+      'Marketing costs are calculated from Marketing Cost Rules on delivered order value.',
+      'Other Cost & Fee Rules may not all be reflected; do not assume every operating cost is included.'
+    ],
     status: statusFor(isProjected, result),
     source: isProjected ? SOURCE.projected : SOURCE.live,
-    missing: isNum(result) ? [] : missingFor(n, ['sales', 'salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees', 'ads'])
+    missing: isNum(result) ? [] : missingFor(n, ['sales', 'salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees', 'ads', ...marketingMissing(n)])
   };
 }
 
@@ -307,19 +364,20 @@ function totalCostsCalc(n, includeFixedExpenses, totalCosts, isProjected) {
   return {
     title: 'Total Money Spent',
     meaning: 'Every cost taken out of sales for this period, including the GST collected on sales that goes to the government.',
-    formula: `Goods + courier + fees + ads + GST on sales${includeFixedExpenses ? ' + overheads' : ''}`,
+    formula: `Goods + courier + fees + ads + marketing + GST on sales${includeFixedExpenses ? ' + overheads' : ''}`,
     rows: [
       { label: 'Goods & packaging', value: sum(n.cogs, n.packaging) },
       { op: '+', label: 'Courier cost', value: n.shipping },
       { op: '+', label: 'Payment fees', value: sum(n.pgFees, n.checkoutFees) },
       { op: '+', label: 'Advertising incl. GST', value: n.ads },
+      ...marketingRows(n, '+'),
       { op: '+', label: 'GST on sales', value: n.salesGst },
-      ...(includeFixedExpenses ? [{ op: '+', label: 'Fixed overheads', value: n.overheads }] : []),
+      ...(includeFixedExpenses ? overheadLineRows(n, '+') : []),
       { op: '=', label: 'Total money spent', value: totalCosts }
     ],
     status: statusFor(isProjected, totalCosts),
     source: isProjected ? SOURCE.projected : SOURCE.live,
-    missing: isNum(totalCosts) ? [] : missingFor(n, ['salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees', 'ads'])
+    missing: isNum(totalCosts) ? [] : missingFor(n, ['salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees', 'ads', ...marketingMissing(n)])
   };
 }
 
@@ -377,16 +435,17 @@ function stepCalcs(n, isProjected, includeFixedExpenses) {
       n.cm2, ['salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees']
     ),
     4: step(
-      'Step 4 · Profit after Ads (CM3)',
-      'Direct profit left after Meta Ads, including the GST Meta bills.',
-      'CM2 − Meta spend × 1.18',
+      'Step 4 · Profit after Marketing (CM3)',
+      'Direct profit left after Meta Ads (including the GST Meta bills) and other marketing costs.',
+      'CM2 − Meta spend × 1.18 − marketing costs',
       [
         { label: 'Direct profit (CM2)', value: n.cm2 },
         { op: '-', label: 'Meta spend before GST', value: n.adBase },
         { op: '-', label: '18% GST billed by Meta', value: n.adGst },
-        { op: '=', label: 'Profit after ads (CM3)', value: n.cm3 }
+        ...marketingRows(n, '-'),
+        { op: '=', label: 'Profit after marketing (CM3)', value: n.cm3 }
       ],
-      n.cm3, ['salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees', 'ads']
+      n.cm3, ['salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees', 'ads', ...marketingMissing(n)]
     ),
     5: step(
       includeFixedExpenses ? 'Step 5 · Net Profit' : 'Step 5 · Profit before Overheads',
@@ -394,7 +453,7 @@ function stepCalcs(n, isProjected, includeFixedExpenses) {
       includeFixedExpenses ? 'CM3 − fixed overheads' : 'CM3',
       [
         { label: 'Profit after ads (CM3)', value: n.cm3 },
-        ...(includeFixedExpenses ? [{ op: '-', label: 'Fixed overheads', value: n.overheads }] : []),
+        ...(includeFixedExpenses ? overheadLineRows(n, '-') : []),
         { op: '=', label: includeFixedExpenses ? 'Net profit' : 'Profit before overheads', value: includeFixedExpenses ? n.ebitda : n.cm3 }
       ],
       includeFixedExpenses ? n.ebitda : n.cm3, ['salesGst', 'cogs', 'packaging', 'shipping', 'pgFees', 'checkoutFees', 'ads']
@@ -440,6 +499,23 @@ function gstCalcs(n, isProjected, courierGst) {
   };
 }
 
+function marketingCalc(n, isProjected) {
+  const rows = marketingRows(n, undefined).map((row, index) => ({ ...row, op: index ? '+' : undefined }));
+  return {
+    title: 'Marketing Costs',
+    meaning: 'Marketing charges set as a percentage of delivered order value, such as an agency or influencer commission.',
+    formula: 'Σ rule % × delivered order value',
+    rows: [...rows, { op: '=', label: 'Marketing costs', value: n.marketing }],
+    notes: [
+      isProjected ? 'Uses projected delivered sales.' : 'Uses confirmed delivered sales only; in-transit and RTO orders are excluded.',
+      'Set these under Operating Costs → Cost & Fee Rules with category Marketing Costs and basis Delivered Order Value.'
+    ],
+    status: statusFor(isProjected, n.marketing),
+    source: 'Cost & Fee Rules',
+    missing: isNum(n.marketing) ? [] : missingFor(n, ['sales', ...marketingMissing(n)])
+  };
+}
+
 export function buildPnlCalculations({ portfolio, assumptions, isProjected, includeFixedExpenses, totalCosts, courierGst }) {
   const n = normalizePnl(portfolio, isProjected, assumptions);
   return {
@@ -449,6 +525,7 @@ export function buildPnlCalculations({ portfolio, assumptions, isProjected, incl
     shipping: shippingCalc(n, isProjected),
     fees: feesCalc(n, isProjected),
     ads: adsCalc(n, isProjected),
+    marketing: marketingCalc(n, isProjected),
     overheads: overheadsCalc(n, includeFixedExpenses),
     totalCosts: totalCostsCalc(n, includeFixedExpenses, totalCosts, isProjected),
     profit: profitCalc(n, isProjected, includeFixedExpenses),

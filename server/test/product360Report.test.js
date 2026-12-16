@@ -28,7 +28,7 @@ test('Product 360 and Data Health use verified delivery, payment, and tax eviden
   ];
 
   t.after(async () => {
-    for (const table of ['tenant_memberships', 'tenant_connections', 'logistics_scope_pickup_locations', 'logistics_scope_channels', 'logistics_connections', 'shiprocket_ledger', 'shopify_orders', 'product_cost_history', 'products', 'financial_cost_rules', 'meta_insights']) {
+    for (const table of ['tenant_memberships', 'tenant_connections', 'logistics_scope_pickup_locations', 'logistics_scope_channels', 'logistics_connections', 'shiprocket_ledger', 'shopify_orders', 'product_cost_history', 'products', 'financial_cost_rules', 'manual_costs', 'meta_insights']) {
       await executeAsync(`DELETE FROM ${table} WHERE tenant_id IN (?, ?, ?)`, [empty, populated, catalogless]);
     }
     await executeAsync('DELETE FROM settings WHERE key = ?', [`logistics_scope_${populated}_lorrigo`]);
@@ -144,6 +144,43 @@ test('Product 360 and Data Health use verified delivery, payment, and tax eviden
   const configuredPnl = await requestReport(populated, '/api/intelligence/pnl');
   assert.equal(configuredPnl.projected.portfolio.projectedCheckoutFees, 0);
   assert.ok(Number.isFinite(configuredPnl.projected.portfolio.projectedEbitda));
+
+  for (const [workspace, name, amount, allocation, allocatedSku, effectiveFrom, tax = 0, itc = false] of [
+    [populated, 'Rent', 40, 'PORTFOLIO_OVERHEAD', null, date, 7.2, false],
+    [populated, 'Product software', 60, 'PRODUCT_ALLOCATION', sku, date, 10.8, true],
+    [populated, 'Other product', 30, 'PRODUCT_ALLOCATION', 'OTHER-SKU', date],
+    [empty, 'Other tenant', 999, 'PORTFOLIO_OVERHEAD', null, date],
+    [populated, 'Outside period', 999, 'PORTFOLIO_OVERHEAD', null, '2026-03-09']
+  ]) {
+    await executeAsync(`INSERT INTO manual_costs
+      (id, tenant_id, name, category, amount, base_amount, tax_amount, itc_eligible, effective_from, allocation_type, allocated_sku)
+      VALUES (?, ?, ?, 'SOFTWARE', ?, ?, ?, ?, ?, ?, ?)`,
+    [randomUUID(), workspace, name, amount + tax, amount, tax, itc, effectiveFrom, allocation, allocatedSku]);
+  }
+  const withCosts = await requestReport(populated, '/api/intelligence/pnl');
+  for (const portfolio of [withCosts.projected.portfolio, withCosts.liveActuals.portfolio]) {
+    assert.equal(portfolio.operatingOverheads, 137.2);
+    assert.deepEqual(portfolio.overheadsBreakdown.map(cost => cost.name).sort(), ['Other product', 'Product software', 'Rent']);
+    assert.equal(portfolio.overheadsBreakdown.find(cost => cost.name === 'Rent').profitCost, 47.2);
+  }
+  assert.equal(withCosts.projected.portfolio.projectedEbitda, Number((configuredPnl.projected.portfolio.projectedEbitda - 137.2).toFixed(2)));
+  const productCosts = await requestReport(populated, '/api/intelligence/pnl', date, { productId: sku });
+  assert.equal(productCosts.projected.portfolio.operatingOverheads, 60);
+  assert.deepEqual(productCosts.projected.portfolio.overheadsBreakdown.map(cost => cost.name), ['Product software']);
+  const productIdCosts = await requestReport(populated, '/api/intelligence/pnl', date, { productId: productIds.get(populated) });
+  assert.equal(productIdCosts.projected.portfolio.operatingOverheads, 60);
+  await executeAsync(`INSERT INTO financial_cost_rules
+    (id, tenant_id, name, category, rule_type, source_provider, calculation_basis, rate_percent, effective_from, is_active)
+    VALUES (?, ?, 'Marketing commission', 'MARKETING', 'PERCENTAGE', 'SHOPIFY', 'DELIVERED_SALES', 5, '2026-01-01', TRUE)`,
+  [`rule_${populated}_marketing`, populated]);
+  const withMarketing = await requestReport(populated, '/api/intelligence/pnl');
+  assert.equal(withMarketing.projected.portfolio.marketingCosts, 75);
+  assert.equal(withMarketing.projected.portfolio.projectedEbitda, Number((withCosts.projected.portfolio.projectedEbitda - 75).toFixed(2)));
+  assert.equal(withMarketing.liveActuals.portfolio.marketingCosts, 75);
+  assert.deepEqual(withMarketing.liveActuals.portfolio.marketingCostsBreakdown.map(item => [item.name, item.amount]), [['Marketing commission', 75]]);
+  assert.equal(withMarketing.projected.products.find(row => row.sku === sku).marketingCosts, 75);
+  await executeAsync('DELETE FROM financial_cost_rules WHERE id = ?', [`rule_${populated}_marketing`]);
+  await executeAsync('DELETE FROM manual_costs WHERE tenant_id IN (?, ?)', [empty, populated]);
   const both = await requestReport(populated, '/api/intelligence/logistics', date, { provider: 'all' });
   assert.equal(both.sourcePopulation.shipments, 2);
   assert.equal(both.sourcePopulation.deliveredOrders, 2);

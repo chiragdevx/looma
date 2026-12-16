@@ -230,6 +230,7 @@ export default function CostRuleModal({
                   <option value="SHIPPING_ADDONS">Shipping & Courier Surcharges</option>
                   <option value="SOFTWARE_PLATFORM">Software & SaaS Platforms</option>
                   <option value="OPERATING_COSTS">Operating & Fulfillment Costs</option>
+                  <option value="MARKETING">Marketing Costs</option>
                   <option value="OTHER">Other Commercial Costs</option>
                 </select>
               </div>
@@ -661,7 +662,7 @@ export default function CostRuleModal({
                     {previewData.effectiveRateOnTotalRevenue == null ? 'Not Available' : `${previewData.effectiveRateOnTotalRevenue}%`}
                   </div>
                 </div>
-                {previewData.note && isFulfillmentRule && (
+                {previewData.note && (isFulfillmentRule || ruleForm.calculationBasis === 'DELIVERED_SALES') && (
                   <p className="col-span-full text-[11px] text-[var(--text-muted)]">{previewData.note}</p>
                 )}
               </div>

@@ -138,7 +138,15 @@ const OVERHEAD_CATEGORY_META = {
  * interactive Recharts Donut Pie Chart, and dual Percentage (%) / Value (₹) toggle.
  */
 const SLICE_CALC_KEYS = { cogs: 'goods', packaging: 'goods', shipping: 'shipping', adSpend: 'ads', fees: 'fees', salesGst: 'salesGst', profit: 'profit' };
-const sliceCalcKey = slice => (slice.isOverhead ? 'overheads' : SLICE_CALC_KEYS[slice.id]);
+const sliceCalcKey = slice => (slice.isOverhead ? 'overheads' : slice.isMarketing ? 'marketing' : SLICE_CALC_KEYS[slice.id]);
+
+// Lightens a hex color so several costs in one category stay distinguishable.
+const shadeColor = (hex, step) => {
+  const value = parseInt(hex.slice(1), 16);
+  const mix = channel => Math.round(channel + (255 - channel) * Math.min(0.6, step * 0.2));
+  const [r, g, b] = [value >> 16, (value >> 8) & 255, value & 255].map(mix);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+};
 
 export default function SimpleProfitBar({
   revenue = 0,
@@ -150,6 +158,7 @@ export default function SimpleProfitBar({
   adSpend = 0,
   fees = 0,
   salesGst = 0,
+  marketingBreakdown = [],
   overheads = 0,
   rawOverheads = 0,
   overheadsByCategory = {},
@@ -166,7 +175,20 @@ export default function SimpleProfitBar({
   const safeRev = revenue > 0 ? revenue : 1;
   const isLoss = profit < 0;
   const incomplete = profit == null;
-  const totalExpenses = cogs + packaging + shipping + adSpend + fees + (salesGst ?? 0) + overheads;
+  const marketingTotal = (marketingBreakdown || []).reduce((total, item) => total + (Number(item.amount) || 0), 0);
+  const totalExpenses = cogs + packaging + shipping + adSpend + marketingTotal + fees + (salesGst ?? 0) + overheads;
+  const marketingSlices = (marketingBreakdown || []).filter(item => item.amount > 0).map((item, index) => ({
+    id: `marketing_${item.id ?? index}`,
+    isMarketing: true,
+    label: item.name || 'Marketing cost',
+    amount: item.amount,
+    percent: Number(((item.amount / safeRev) * 100).toFixed(1)),
+    color: index ? shadeColor('#D946EF', index) : '#D946EF', // Fuchsia
+    bgClass: 'bg-fuchsia-500',
+    textColor: 'text-fuchsia-600 dark:text-fuchsia-400',
+    borderClass: 'border-fuchsia-500/30',
+    desc: `${item.ratePercent}% of delivered order value`
+  }));
 
   // Percentage calculations against total sales revenue
   const cogsPct = Number(((cogs / safeRev) * 100).toFixed(1));
@@ -181,8 +203,45 @@ export default function SimpleProfitBar({
   const activeCategoryEntries = Object.entries(overheadsByCategory || {}).filter(([_, amt]) => Number(amt) > 0);
   
   let overheadSlices = [];
+  const fallbackMeta = catKey => OVERHEAD_CATEGORY_META[catKey] || {
+    label: catKey.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, l => l.toUpperCase()),
+    shortLabel: catKey,
+    color: '#64748B',
+    bgClass: 'bg-slate-500',
+    textColor: 'text-slate-600 dark:text-slate-400',
+    borderClass: 'border-slate-500/30',
+    desc: 'Fixed operating overheads'
+  };
+  const itemizedOverheads = (overheadsBreakdown || []).filter(item => Number(item.profitCost ?? item.proratedBase) > 0);
 
-  if (activeCategoryEntries.length > 0) {
+  if (itemizedOverheads.length > 0) {
+    const seenPerCategory = {};
+    overheadSlices = itemizedOverheads.map((item, index) => {
+      const catKey = item.category || 'OTHER_RECURRING';
+      const meta = fallbackMeta(catKey);
+      const repeat = seenPerCategory[catKey] = (seenPerCategory[catKey] ?? -1) + 1;
+      const rawAmount = Number(item.profitCost ?? item.proratedBase);
+      const amount = includeFixedExpenses ? rawAmount : 0;
+      const gstNote = item.nonCreditableTax > 0
+        ? ` · includes ${formatIndianCurrency(item.nonCreditableTax)} GST not claimable`
+        : '';
+      return {
+        id: `overhead_item_${item.id ?? index}`,
+        isOverhead: true,
+        categoryKey: catKey,
+        label: item.name || meta.label,
+        amount,
+        rawAmount,
+        percent: Number(((amount / safeRev) * 100).toFixed(1)),
+        rawPercent: Number(((rawAmount / safeRev) * 100).toFixed(1)),
+        color: repeat ? shadeColor(meta.color, repeat) : meta.color,
+        bgClass: meta.bgClass,
+        textColor: meta.textColor,
+        borderClass: meta.borderClass,
+        desc: `${meta.label}${gstNote}`
+      };
+    });
+  } else if (activeCategoryEntries.length > 0) {
     overheadSlices = activeCategoryEntries.map(([catKey, rawCatAmt]) => {
       const numRawCatAmt = Number(rawCatAmt);
       const catAmt = includeFixedExpenses ? numRawCatAmt : 0;
@@ -294,6 +353,7 @@ export default function SimpleProfitBar({
       borderClass: 'border-purple-500/30',
       desc: 'Facebook & Instagram marketing'
     },
+    ...marketingSlices,
     {
       id: 'fees',
       label: 'Payment Gateways',
@@ -639,7 +699,7 @@ export default function SimpleProfitBar({
                 </div>
 
                 {/* Plain-English Category Description */}
-                <p className="text-[10px] text-[var(--text-muted)] mt-1.5 line-clamp-1" title={slice.desc}>
+                <p className={`text-[10px] text-[var(--text-muted)] mt-1.5 ${slice.isOverhead ? 'break-words' : 'line-clamp-1'}`} title={slice.desc}>
                   {slice.desc}
                 </p>
                 </>}

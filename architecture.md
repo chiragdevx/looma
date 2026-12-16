@@ -181,8 +181,9 @@ LOOMA adheres to strict double-entry and contribution-margin financial identitie
    Fulfillment costs and fees are deducted before GST when the courier GST split is verified (claimable input credit); without a verified split the billed courier amount is the cost.
 9. **Direct Marketing Spend (Ad Spend incl. 18% GST)**: Performance advertising spend (Meta Ads, Google Ads). In India, marketing platforms invoice statutory 18% GST on top of base media spend ($\text{Total Ad Spend} = \text{Base Spend} \times 1.18$). Both Projected P&L and Live Actuals deduct the full billed ad spend (inclusive of 18% GST) to calculate Contribution Margin 3 (CM3) and Operating EBITDA, reflecting true cash outflow from bank accounts, while preserving pre-tax base spend and 18% Input Tax Credit (ITC) for balance sheet GST reconciliation.
 10. **Contribution Margin 3 / EBITDA**:  
-    $$\text{CM3 / EBITDA} = \text{CM2} - \text{Total Billed Ad Spend (incl. 18\% GST)}$$
-11. **Operating Overhead**: Allocated manual costs (rent, payroll, tools, agency fees).
+    $$\text{CM3 / EBITDA} = \text{CM2} - \text{Total Billed Ad Spend (incl. 18\% GST)} - \text{Marketing Cost Rules}$$
+    Marketing Cost Rules (`financial_cost_rules`, category `MARKETING`, `PERCENTAGE` of `DELIVERED_SALES`, no filters) charge their rate on projected delivered sales in Projected P&L and on confirmed delivered sales in Live Actuals. A matching rule with filters, another basis, or an effective range covering only part of the period makes the marketing cost and dependent profit unavailable.
+11. **Operating Overhead**: Allocated manual costs (rent, payroll, tools, agency fees), deducted at the pre-GST amount plus any GST that cannot be claimed as input credit; claimable GST stays out of profit. The P&L portfolio includes product-assigned costs once; a product-filtered P&L includes only its assigned costs, not shared portfolio overhead.
 12. **EBIT / Operating Profit**: $\text{EBITDA} - \text{Depreciation/Amortization} - \text{Overhead}$.
 13. **GST Pass-Through**: Output GST on sales and claimable input GST are excluded from revenue and costs, so net GST payable is never deducted from these margins again. Cash profit after settling GST equals EBITDA. Meta GST is a billed cost, not input credit.
 14. **Taxes & Net Profit (PAT)**: Net GST payable is balance sheet tax reconciliation ($\text{Output GST} - \text{ITC}$). The P&L displays estimated Meta GST from the canonical pre-tax ad calculation and keeps it outside statutory credits. Statutory Meta input credit requires verified billing evidence. PAT is calculated only when tax liabilities are explicitly configured.
@@ -423,6 +424,8 @@ graph TD
 
 ## 19. Architecture Change Log
 
+- **2026-12-16** — CM3 deducts Marketing Cost Rules charged as a percentage of delivered order value (projected delivered sales in Projected; confirmed delivered sales in Live Actuals).
+- **2026-12-16** — P&L portfolio overhead includes product-assigned manual costs once; product-filtered P&L excludes shared portfolio overhead and includes only costs assigned to that product's SKU. Overheads include GST that cannot be claimed as input credit.
 - **2026-12-16** — Delivery-rate reports and their projected-rate consumers count active RTOs as failed forward deliveries alongside completed RTOs. Physical return completion and Live Actuals remain separate. Existing frozen Shiprocket snapshots are not rewritten.
 
 - **2026-12-12** — Superseded Option B (2026-09-07). Both P&L engines recognize revenue ex-GST at the product slab, deduct Meta spend including 18% GST, deduct courier cost before verified courier GST, and no longer subtract net GST payable from ex-GST profit. Shopify refunds are ingested per order line (`shopify_orders.refunded_amount`) and reduce delivered and net sales once; a COD RTO already reversed is not reduced again. Missing fee rates, delivery fallbacks and freight averages remain `null` instead of borrowed constants. Order lines resolve to catalog products by Shopify variant before SKU.

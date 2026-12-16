@@ -34,7 +34,8 @@ import {
 import { calculateUniversalShiprocketCost } from './universalShiprocketBillingEngine.js';
 import { filterAndPostLiveActualsFreight, classifyShipmentOwnership, SHIPMENT_OWNERSHIP_STATUS } from './shiprocketOwnershipService.js';
 import { classifyShiprocketShipmentStatus, CANONICAL_SHIPMENT_STATUS } from './shiprocketClassifier.js';
-import { calculateProratedManualCost } from '../domain/manualCostsContract.js';
+import { calculateProratedManualCost, manualCostProfitAmount } from '../domain/manualCostsContract.js';
+import { MARKETING_CATEGORY, applyMarketingRules, resolveMarketingRules } from '../domain/marketingCostRules.js';
 import { applyPostedShipmentEntries, indexPostedShipmentEntries } from './shiprocketFreight.js';
 
 /**
@@ -166,6 +167,7 @@ async function buildCanonicalIntelligenceData({
     currentMetaInsights,
     legacyDeliveryRates,
     rawManualCosts,
+    rawMarketingRules,
     rawSettings,
     currentLegacyDeliveryRates,
     rawAdCustomGroups,
@@ -188,7 +190,8 @@ async function buildCanonicalIntelligenceData({
     queryAllAsync(`SELECT * FROM shopify_orders ${shopifySql} ORDER BY date DESC`, shopifyParams),
     queryAllAsync(`SELECT * FROM meta_insights ${metaSql} ORDER BY date DESC`, metaParams),
     getAllProductDeliveryRates({ tenantId: cleanTenantId, startDate: cleanStart, endDate: cleanEnd }),
-    queryAllAsync('SELECT * FROM manual_costs WHERE tenant_id = ? AND (is_active IS NOT FALSE)', [cleanTenantId]).catch(() => []),
+    queryAllAsync('SELECT * FROM manual_costs WHERE tenant_id = ? AND (is_active IS NOT FALSE)', [cleanTenantId]),
+    queryAllAsync('SELECT * FROM financial_cost_rules WHERE tenant_id = ? AND UPPER(category) = ? AND (is_active IS NOT FALSE)', [cleanTenantId, MARKETING_CATEGORY]),
     readWorkspaceSettings(cleanTenantId, ['target_net_roi'], { includeReferenceDefaults: true }).catch(() => ({})),
     getAllProductDeliveryRates({ tenantId: cleanTenantId }).catch(() => null),
     queryAllAsync('SELECT * FROM ad_custom_groups WHERE tenant_id = ?', [cleanTenantId]).catch(() => []),
@@ -266,6 +269,12 @@ async function buildCanonicalIntelligenceData({
   const portfolioOverheadsByCategory = {};
   const portfolioOverheadsBreakdown = [];
   const skuManualOverheadsMap = new Map();
+  const skuManualOverheadsBreakdown = new Map();
+  const selectedSkus = new Set(products.filter(product => targetSku && [
+    product.id, product.sku, product.shopify_product_id, product.variant_id
+  ].some(value => String(value ?? '').trim().toUpperCase() === targetSku))
+    .map(product => normalizeSku(product.sku)));
+  if (targetSku) selectedSkus.add(normalizeSku(targetSku));
 
   for (const mc of (rawManualCosts || [])) {
     const entry = {
@@ -273,7 +282,7 @@ async function buildCanonicalIntelligenceData({
       name: mc.name,
       category: mc.category,
       amount: Number(mc.amount || 0),
-      baseAmount: Number(mc.base_amount || mc.amount || 0),
+      baseAmount: Number(mc.base_amount ?? mc.amount),
       taxAmount: Number(mc.tax_amount || 0),
       taxRate: Number(mc.tax_rate || 0),
       itcEligible: Boolean(mc.itc_eligible),
@@ -288,27 +297,36 @@ async function buildCanonicalIntelligenceData({
 
     const prorated = calculateProratedManualCost(entry, cleanStart, cleanEnd);
     if (prorated.baseAmount > 0 || prorated.taxAmount > 0) {
-      if (entry.allocationType === 'PRODUCT_DIRECT' && entry.allocatedSku) {
-        const s = normalizeSku(entry.allocatedSku);
-        skuManualOverheadsMap.set(s, (skuManualOverheadsMap.get(s) || 0) + prorated.baseAmount);
-      } else {
-        portfolioOperatingOverheads += prorated.baseAmount;
+      const productAllocated = ['PRODUCT_ALLOCATION', 'PRODUCT_DIRECT'].includes(entry.allocationType) && entry.allocatedSku;
+      const costSku = productAllocated ? normalizeSku(entry.allocatedSku) : null;
+      const profitCost = manualCostProfitAmount(prorated);
+      const breakdown = {
+        id: entry.id,
+        name: entry.name,
+        category: entry.category || 'OTHER_RECURRING',
+        proratedBase: Number(prorated.baseAmount.toFixed(2)),
+        proratedTax: Number(prorated.taxAmount.toFixed(2)),
+        proratedTotal: Number((prorated.baseAmount + prorated.taxAmount).toFixed(2)),
+        nonCreditableTax: Number((prorated.taxAmount - prorated.eligibleItc).toFixed(2)),
+        profitCost,
+        frequency: entry.recurrenceFrequency
+      };
+      if (productAllocated) {
+        skuManualOverheadsMap.set(costSku, (skuManualOverheadsMap.get(costSku) || 0) + profitCost);
+        if (!skuManualOverheadsBreakdown.has(costSku)) skuManualOverheadsBreakdown.set(costSku, []);
+        skuManualOverheadsBreakdown.get(costSku).push(breakdown);
+      }
+      if (isAllProduct || (costSku && selectedSkus.has(costSku))) {
+        portfolioOperatingOverheads += profitCost;
         portfolioOperatingItc += prorated.eligibleItc;
-        const cat = entry.category || 'OTHER_RECURRING';
-        portfolioOverheadsByCategory[cat] = Number(((portfolioOverheadsByCategory[cat] || 0) + prorated.baseAmount).toFixed(2));
-        portfolioOverheadsBreakdown.push({
-          id: entry.id,
-          name: entry.name,
-          category: cat,
-          proratedBase: Number(prorated.baseAmount.toFixed(2)),
-          proratedTax: Number(prorated.taxAmount.toFixed(2)),
-          proratedTotal: Number((prorated.baseAmount + prorated.taxAmount).toFixed(2)),
-          frequency: entry.recurrenceFrequency
-        });
+        const cat = breakdown.category;
+        portfolioOverheadsByCategory[cat] = Number(((portfolioOverheadsByCategory[cat] || 0) + profitCost).toFixed(2));
+        portfolioOverheadsBreakdown.push(breakdown);
       }
     }
   }
   portfolioOperatingOverheads = Number(portfolioOperatingOverheads.toFixed(2));
+  const marketingRules = resolveMarketingRules(rawMarketingRules, cleanStart, cleanEnd);
   portfolioOperatingItc = Number(portfolioOperatingItc.toFixed(2));
 
   // Filter out cancelled, voided, and test orders (commercial truth)
@@ -1996,8 +2014,9 @@ async function buildCanonicalIntelligenceData({
       : null;
 
     const projMetaSpend = pf.attributedMetaTotalSpend ?? Number((pf.attributedMetaBaseSpend * 1.18).toFixed(2));
-    const projCm3 = projCm2 !== null
-      ? Number((projCm2 - projMetaSpend).toFixed(2))
+    const projMarketing = applyMarketingRules(marketingRules, projDeliveredRevenue ?? NaN);
+    const projCm3 = projCm2 !== null && projMarketing.total !== null
+      ? Number((projCm2 - projMetaSpend - projMarketing.total).toFixed(2))
       : null;
 
     const skuDirectOverheads = skuManualOverheadsMap.get(normalizeSku(pf.sku)) || 0;
@@ -2006,7 +2025,7 @@ async function buildCanonicalIntelligenceData({
       ? Number(((projEbitda / projDeliveredRevenue) * 100).toFixed(1))
       : null;
 
-    const totalProjExp = projEbitda === null ? null : projCogs + projPackaging + projLogisticsAndFees + projMetaSpend + skuDirectOverheads;
+    const totalProjExp = projEbitda === null ? null : projCogs + projPackaging + projLogisticsAndFees + projMetaSpend + projMarketing.total + skuDirectOverheads;
     const projRoi = (totalProjExp > 0 && projEbitda !== null)
       ? Number(((projEbitda / totalProjExp) * 100).toFixed(1))
       : null;
@@ -2092,9 +2111,12 @@ async function buildCanonicalIntelligenceData({
       costPerPlacedOrder: pf.shopifyOrders > 0 ? Number((projMetaSpend / pf.shopifyOrders).toFixed(2)) : 0,
       projectedRoas: (projMetaSpend > 0 && projDeliveredRevenue !== null) ? Number((projDeliveredRevenue / projMetaSpend).toFixed(2)) : null,
       projectedBaseRoas: (pf.attributedMetaBaseSpend > 0 && projDeliveredRevenue !== null) ? Number((projDeliveredRevenue / pf.attributedMetaBaseSpend).toFixed(2)) : null,
+      marketingCosts: projMarketing.total,
+      marketingCostsBreakdown: projMarketing.items,
       projectedCm3: projCm3,
       cm3: projCm3,
       operatingOverheads: skuDirectOverheads,
+      overheadsBreakdown: skuManualOverheadsBreakdown.get(normalizeSku(pf.sku)) || [],
       projectedEbitda: projEbitda,
       ebitda: projEbitda,
       projectedMargin: projMargin,
@@ -2170,11 +2192,12 @@ async function buildCanonicalIntelligenceData({
     const cm2Activity = cm1Activity == null || laPgFees == null || laCheckoutFees == null ? null
       : Number((cm1Activity - laLogisticsNetOfGst - laPgFees - laCheckoutFees).toFixed(2));
     const laAdSpend = Number((pf.attributedMetaTotalSpend ?? (pf.attributedMetaBaseSpend * 1.18)).toFixed(2));
-    const cm3Activity = cm2Activity == null ? null : Number((cm2Activity - laAdSpend).toFixed(2));
+    const laMarketing = applyMarketingRules(marketingRules, deliveredRevenue);
+    const cm3Activity = cm2Activity == null || laMarketing.total == null ? null : Number((cm2Activity - laAdSpend - laMarketing.total).toFixed(2));
     const liveOperatingEbitda = cm3Activity == null ? null : Number((cm3Activity - skuDirectOverheads).toFixed(2));
     const liveOperatingMargin = liveOperatingEbitda != null && netSalesActivity > 0 ? Number(((liveOperatingEbitda / netSalesActivity) * 100).toFixed(1)) : null;
     const totalLaExp = liveOperatingEbitda == null ? null
-      : Number((netCogsActivity + grossPackagingActual + laLogisticsNetOfGst + laPgFees + laCheckoutFees + laAdSpend + skuDirectOverheads).toFixed(2));
+      : Number((netCogsActivity + grossPackagingActual + laLogisticsNetOfGst + laPgFees + laCheckoutFees + laAdSpend + laMarketing.total + skuDirectOverheads).toFixed(2));
     const liveOperatingRoi = totalLaExp > 0 ? Number(((liveOperatingEbitda / totalLaExp) * 100).toFixed(1)) : null;
 
     liveActualsProductLeaderboard.push({
@@ -2235,11 +2258,14 @@ async function buildCanonicalIntelligenceData({
       costPerPlacedOrder: pf.shopifyOrders > 0 ? Number((laAdSpend / pf.shopifyOrders).toFixed(2)) : 0,
       actualRoas: laAdSpend > 0 ? Number((netSalesActivity / laAdSpend).toFixed(2)) : null,
       actualBaseRoas: pf.attributedMetaBaseSpend > 0 ? Number((netSalesActivity / pf.attributedMetaBaseSpend).toFixed(2)) : null,
+      marketingCosts: laMarketing.total,
+      marketingCostsBreakdown: laMarketing.items,
       actualRoi: liveOperatingRoi,
       roi: liveOperatingRoi,
       cm3Activity,
       cm3: cm3Activity,
       operatingOverheads: skuDirectOverheads,
+      overheadsBreakdown: skuManualOverheadsBreakdown.get(normalizeSku(pf.sku)) || [],
       liveOperatingEbitda,
       ebitda: liveOperatingEbitda,
       liveOperatingMargin,
@@ -2664,10 +2690,12 @@ async function buildCanonicalIntelligenceData({
   const portfolioProjectedNetRev = projectedNetRevenueKnown ? portfolioProjectedDeliveredRev - projectedOutputGst : null;
   const portfolioProjectedCm1 = projectedContributionKnown ? portfolioProjectedNetRev - portfolioProjectedCogs - portfolioProjectedPackaging : null;
   const portfolioProjectedCm2 = projectedProfitKnown ? portfolioProjectedCm1 - projectedLogisticsAndFeesTotal : null;
-  const portfolioProjectedCm3 = portfolioProjectedCm2 == null ? null : portfolioProjectedCm2 - portfolioMetaTotalSpend;
+  const portfolioProjectedMarketing = applyMarketingRules(marketingRules, projectedRevenueKnown ? portfolioProjectedDeliveredRev : NaN);
+  const portfolioProjectedCm3 = portfolioProjectedCm2 == null || portfolioProjectedMarketing.total == null ? null
+    : portfolioProjectedCm2 - portfolioMetaTotalSpend - portfolioProjectedMarketing.total;
   const portfolioProjectedEbitda = portfolioProjectedCm3 == null ? null : portfolioProjectedCm3 - portfolioOperatingOverheads;
   const portfolioProjectedExpenses = portfolioProjectedEbitda == null ? null
-    : portfolioProjectedCogs + portfolioProjectedPackaging + projectedLogisticsAndFeesTotal + portfolioMetaTotalSpend + portfolioOperatingOverheads;
+    : portfolioProjectedCogs + portfolioProjectedPackaging + projectedLogisticsAndFeesTotal + portfolioMetaTotalSpend + portfolioProjectedMarketing.total + portfolioOperatingOverheads;
 
   // ROAS Metrics (Placed, Projected, Actual)
   const roasMetrics = {
@@ -3832,6 +3860,9 @@ async function buildCanonicalIntelligenceData({
           metaBaseSpend: portfolioMetaBaseSpend,
           metaGst: portfolioMetaGst,
           totalSpendWithGst: portfolioMetaTotalSpend,
+          marketingCosts: portfolioProjectedMarketing.total,
+          marketingCostsBreakdown: portfolioProjectedMarketing.items,
+          unsupportedMarketingRules: marketingRules.unsupported,
           projectedCm3: round2(portfolioProjectedCm3),
           operatingOverheads: portfolioOperatingOverheads,
           overheadsByCategory: portfolioOverheadsByCategory,
@@ -4013,11 +4044,12 @@ async function buildCanonicalIntelligenceData({
           const laCm2 = [laCm1, laLogisticsNetOfGst, laPgFees, laCheckoutFees].some(value => value == null) ? null
             : Number((laCm1 - laLogisticsNetOfGst - laPgFees - laCheckoutFees).toFixed(2));
           const laMetaSpend = portfolioMetaTotalSpend;
-          const laCm3 = laCm2 == null ? null : Number((laCm2 - laMetaSpend).toFixed(2));
+          const laMarketing = applyMarketingRules(marketingRules, laDeliveredRev);
+          const laCm3 = laCm2 == null || laMarketing.total == null ? null : Number((laCm2 - laMetaSpend - laMarketing.total).toFixed(2));
           const liveOperatingEbitda = laCm3 == null ? null : Number((laCm3 - portfolioOperatingOverheads).toFixed(2));
           const liveOperatingMargin = liveOperatingEbitda != null && laNetSales > 0 ? Number(((liveOperatingEbitda / laNetSales) * 100).toFixed(1)) : null;
           const totalLaExp = liveOperatingEbitda == null ? null
-            : Number((laNetCogs + laPackaging + laLogisticsNetOfGst + laPgFees + laCheckoutFees + laMetaSpend + portfolioOperatingOverheads).toFixed(2));
+            : Number((laNetCogs + laPackaging + laLogisticsNetOfGst + laPgFees + laCheckoutFees + laMetaSpend + laMarketing.total + portfolioOperatingOverheads).toFixed(2));
           const liveOperatingRoi = totalLaExp > 0 ? Number(((liveOperatingEbitda / totalLaExp) * 100).toFixed(1)) : null;
           const actualClosedRate = (distinctDeliveredOrderIds.size + distinctRtoOrderIds.size) > 0 
             ? Number(((distinctDeliveredOrderIds.size / (distinctDeliveredOrderIds.size + distinctRtoOrderIds.size)) * 100).toFixed(1))
@@ -4060,6 +4092,9 @@ async function buildCanonicalIntelligenceData({
             metaBaseSpend: portfolioMetaBaseSpend,
             metaGst: portfolioMetaGst,
             totalSpendWithGst: laMetaSpend,
+            marketingCosts: laMarketing.total,
+            marketingCostsBreakdown: laMarketing.items,
+            unsupportedMarketingRules: marketingRules.unsupported,
             cm3Activity: laCm3,
             cm3: laCm3,
             operatingOverheads: portfolioOperatingOverheads,

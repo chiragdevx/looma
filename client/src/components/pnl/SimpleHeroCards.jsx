@@ -3,6 +3,9 @@ import { TrendingUp, CreditCard, CheckCircle2, ArrowUpRight, ArrowDownRight, Pac
 import { formatIndianCurrency, formatPercentage } from '../ui/FinancialValue';
 import CalculationPopover from './CalculationPopover';
 
+const OVERHEAD_ITEM_SHADES = ['bg-slate-500', 'bg-stone-500', 'bg-zinc-400', 'bg-neutral-500', 'bg-gray-400'];
+const MARKETING_ITEM_SHADES = ['bg-fuchsia-500', 'bg-pink-500', 'bg-rose-400'];
+
 /**
  * SimpleHeroCards - The 3 Golden Numbers of Your Business
  * 
@@ -37,6 +40,8 @@ export default function SimpleHeroCards({
   adSpend = 0,
   fees = 0,
   salesGst = 0,
+  marketingCosts = 0,
+  marketingBreakdown = [],
   overheads = 0,
   rawOverheads = 0,
   overheadsByCategory = {},
@@ -71,6 +76,26 @@ export default function SimpleHeroCards({
   const singleCatName = activeCatKeys.length === 1 
     ? (activeCatKeys[0] === 'SOFTWARE' ? 'Software' : (activeCatKeys[0] === 'RENT' ? 'Rent' : (activeCatKeys[0] === 'SALARIES' ? 'Salaries' : 'Overheads')))
     : 'Overheads';
+  const overheadItems = includeFixedExpenses && overheadsBreakdown?.length
+    ? overheadsBreakdown.map((item, index) => {
+        const amount = item.profitCost ?? item.proratedBase;
+        return {
+          key: item.id ?? `${item.name}-${index}`,
+          label: item.name || 'Operating cost',
+          amount,
+          share: Math.max(0, Number(((amount / safeTotalCosts) * 100).toFixed(1))),
+          shade: OVERHEAD_ITEM_SHADES[index % OVERHEAD_ITEM_SHADES.length]
+        };
+      })
+    : null;
+  const marketingItems = (marketingBreakdown || []).filter(item => item.amount > 0).map((item, index) => ({
+    key: item.id ?? `${item.name}-${index}`,
+    label: item.name || 'Marketing cost',
+    amount: item.amount,
+    share: Math.max(0, Number(((item.amount / safeTotalCosts) * 100).toFixed(1))),
+    shade: MARKETING_ITEM_SHADES[index % MARKETING_ITEM_SHADES.length]
+  }));
+  const itemizedCosts = [...marketingItems, ...(overheadItems ?? [])];
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5 xl:gap-6">
@@ -232,11 +257,16 @@ export default function SimpleHeroCards({
                   ? ['Courier estimate', shippingEstimate.subtotal, null]
                   : [...courierExpense, 'shipping'],
                 ['Advertising', adsUnavailable ? null : adSpend, 'ads'],
+                ...(marketingCosts == null
+                  ? [['Marketing costs', null, 'marketing']]
+                  : marketingItems.map((item, index) => [item.label, item.amount, index === 0 ? 'marketing' : null, item.key])),
                 ['Payment fees', salesUnavailable ? null : fees, 'fees'],
                 ['GST on sales', salesGst, 'salesGst'],
-                ...(includeFixedExpenses ? [['Overheads', overheads, 'overheads']] : [])
-              ].map(([label, value, calcKey]) => (
-                <div key={label} className="flex justify-between items-center gap-2">
+                ...(!includeFixedExpenses ? [] : overheadItems
+                  ? overheadItems.map((item, index) => [item.label, item.amount, index === 0 ? 'overheads' : null, item.key])
+                  : [['Overheads', overheads, 'overheads']])
+              ].map(([label, value, calcKey, rowKey]) => (
+                <div key={rowKey ?? label} className="flex justify-between items-center gap-2">
                   <dt className="flex items-center gap-1">{label}{calcKey && <CalculationPopover calc={calculations?.[calcKey]} />}</dt>
                   <dd className="font-mono">{money(value)}</dd>
                 </div>
@@ -247,17 +277,37 @@ export default function SimpleHeroCards({
               <div className="bg-indigo-500 h-full transition-all" style={{ width: `${goodsShare}%` }} title={`Goods & Packaging (${goodsShare}%)`} />
               <div className="bg-cyan-500 h-full transition-all" style={{ width: `${shippingShare}%` }} title={`Courier Shipping (${shippingShare}%)`} />
               <div className="bg-purple-500 h-full transition-all" style={{ width: `${adShare}%` }} title={`Meta Ads (${adShare}%)`} />
+              {marketingItems.map(item => item.share > 0 && (
+                <div key={item.key} className={`${item.shade} h-full transition-all`} style={{ width: `${item.share}%` }} title={`${item.label} (${item.share}%)`} />
+              ))}
               <div className="bg-amber-500 h-full transition-all" style={{ width: `${feesShare}%` }} title={`Gateways & Fees (${feesShare}%)`} />
               <div className="bg-slate-400 h-full transition-all" style={{ width: `${salesGstShare}%` }} title={`GST on Sales (${salesGstShare}%)`} />
-              {overheadsShare > 0 && (
+              {overheadItems ? overheadItems.map(item => item.share > 0 && (
+                <div key={item.key} className={`${item.shade} h-full transition-all`} style={{ width: `${item.share}%` }} title={`${item.label} (${item.share}%)`} />
+              )) : overheadsShare > 0 && (
                 <div className="bg-slate-500 h-full transition-all" style={{ width: `${overheadsShare}%` }} title={`${singleCatName} (${overheadsShare}%)`} />
               )}
             </div>
-            <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
-              <span>Ads: {adShare}%</span>
-              <span>Goods: {goodsShare}%</span>
-              {overheadsShare > 0 && <span>{singleCatName}: {overheadsShare}%</span>}
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] font-mono text-[var(--text-muted)]">
+              <span className="whitespace-nowrap">Ads: {adShare}%</span>
+              <span className="whitespace-nowrap">Goods: {goodsShare}%</span>
+              {!overheadItems && overheadsShare > 0 && <span className="whitespace-nowrap">{singleCatName}: {overheadsShare}%</span>}
             </div>
+            {itemizedCosts.length > 0 && (
+              <dl className="space-y-1 pt-1.5 text-xs text-[var(--text-secondary)]">
+                {itemizedCosts.map(item => (
+                  <div key={item.key} className="flex justify-between items-center gap-2">
+                    <dt className="flex items-center gap-1.5 min-w-0">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${item.shade}`} />
+                      <span className="break-words">{item.label}</span>
+                      {item.key === (marketingItems[0]?.key) && <CalculationPopover calc={calculations?.marketing} />}
+                      {item.key === (overheadItems?.[0]?.key) && <CalculationPopover calc={calculations?.overheads} />}
+                    </dt>
+                    <dd className="font-mono whitespace-nowrap">{money(item.amount)} <span className="text-[var(--text-muted)]">· {item.share}%</span></dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </div>}
         </div>
 

@@ -35,6 +35,7 @@
 
 ## Current Known Issues / Backlog
 
+- P&L operating-cost work is incomplete: Cost & Fee Rules other than Marketing Costs (percentage of delivered order value) are not consistently applied, overlapping costs are not yet withheld from projected profit, and legacy actual fee paths may use estimates. The canonical financial engine (Product 360 settled view) does not apply Marketing Cost Rules yet. Do not treat P&L profit as a complete accounting of all operating costs.
 - P&L backlog: the delivery-rate engine (`productDeliveryRateService.getTenantDeliveryFallbacks`) still defaults to 50% COD / 100% prepaid and reads unprefixed global `settings`; the marketing break-even ROAS card in `intelligenceReadService.js` uses fixed 1.85/2.65 ROAS and 0.5 prepaid share; refunded units are not credited back to COGS (restock unknown). 21 pre-existing failures across delivery-rate, channel audit, payment classification, Shiprocket retention and Shopify ingestion suites are unchanged.
 - Delivery regression check on 2026-12-16: three database-dependent Shiprocket hard gates failed on local S336 variant count and missing expected S533/delivered shipment volumes. The focused provider tests and 43 financial identity assertions passed.
 - The Fit Company P&L needs landed COGS, packaging cost and GST slab for its 6 synced products, plus payment-gateway and checkout fee rates, before margins can be computed.
@@ -61,6 +62,10 @@
 
 ## Recently Completed Milestones
 
+1. **2026-12-16** — Marketing Cost Rules: Cost & Fee Rules gained category Marketing Costs and basis Delivered Order Value; the P&L deducts them before CM3 and lists each rule in the (i) popovers, Money Spent card and breakdown. Live Neon (`the-fit-company`): added "Marketing commission" 5% from 2026-11-01 (replaced rule "pratham"); replaced "Miscellaneous expenses" with Warehouse rent ₹11,000 and Calling rent ₹3,000 monthly from 2026-11-01. Code not yet deployed.
+
+1. **2026-12-16** — Local P&L work lists each operating cost separately in the (i) popovers, the Money Spent card and the Cost & Profit Breakdown; it includes SKU-allocated manual costs in portfolio totals and excludes shared overhead from product-filtered views. Overheads now deduct GST that cannot be claimed as input credit. Manual-cost read errors propagate instead of appearing as zero. Code not yet deployed.
+
 1. **2026-12-16** — Delivery Rates and its projected-rate consumers count active and completed RTOs as failed forward deliveries. Physical returns remain in progress until completed; existing frozen Shiprocket snapshots are unchanged.
 
 1. **2026-12-12** — Team access: invitation links now let logged-out invitees set a password (or sign in to an existing account) and join via `POST /api/auth/invite-join` (token-verified). Admins can add users manually (`POST /api/team/members`, email + temporary password + role); new accounts must change the password at first sign-in (`users.must_change_password`, `POST /api/auth/change-password`), existing accounts are only added to the workspace. Covered by `server/test/teamManualAndInviteJoin.test.js`.
@@ -78,13 +83,3 @@
 1. **2026-12-11** — Signed-in LOOMA Test verified that the existing Lorrigo API key can directly retrieve an original Zoho tax invoice. The read-only check selects a published invoice linked to a verified Shopify parcel, checks the PDF signature and returns only access status. The signed-out request is blocked. All 26 focused cases and the scoped PDF access fixture passed.
 
 1. **2026-12-11** — Lorrigo Billing and Passbook browser requests confirmed the saved-key API routes. All 20 lines of a published invoice reconciled their billed components. Signed-in LOOMA Test now reads invoice categories automatically as Live Actuals opens and after Sync. Eight matched parcels showed ₹810, comprising ₹498 forward shipping and ₹312 excess weight. Six invoice categories show only for rows that reconcile exactly. Passbook stays separate, and both the invoice detail API and seller CSV lacked per-parcel GST. Lorrigo Sync succeeded. Twenty-six focused cases and the client build passed.
-
-1. **2026-12-11** — Added a signed-in, Test-only Shopify payment evidence check. The connected store confirmed nine Razorpay payments and no fee records in Shopify's order transactions. A signed-out request was denied. Shopify's schema validator and 17 focused backend tests passed.
-
-1. **2026-12-11** — Lorrigo invoices match older parcels outside the selected channel only with the tenant's exact Shopify order and tracking evidence. Live Actuals shows ₹1,758 for 18 billed parcels on November 17 and in the wider report, including ₹977 forward shipping, ₹428 return shipping, ₹312 excess weight and ₹41 COD fees. The top expense card now displays that verified invoice subtotal while the full courier total is pending. Verified the ₹1,758 row in Test after the report's Refresh fetched Lorrigo invoices again.
-
-1. **2026-12-11** — The Meta retry succeeded after its 44-minute window. The Test report matched the full ₹9,507.59 of recorded base ad spend to Shopify products for November 12–December 11, with zero unassigned.
-
-1. **2026-12-11** — The P&L charts use recorded courier components and verified payment amounts. Missing amounts display as Not Available and verified zero values display as zero. Removed sample ad return and profit figures. Signed-in Test showed ₹3,706.92 in the projected courier step and separate ₹1,488.00 parcel-report and ₹2,169.00 wallet amounts in Live Actuals. Seven rendering cases, eight client checks, 23 focused backend cases, and the frontend build passed. The backend run also passed all 43 financial-identity assertions.
-
-1. **2026-12-11** — Test distinguishes Meta review, delivery and status events from destination edits. It reads ad details in account batches and remembers Meta's retry window per workspace and account. Twenty-one focused checks passed, including two consecutive syncs proving that a saved retry window leaves ordinary spend imports working. The signed-in report returned ₹18,672.35 in projected sales and ₹3,706.92 in projected courier costs for 56 orders after the release. Final profit still requires verified fee inputs.

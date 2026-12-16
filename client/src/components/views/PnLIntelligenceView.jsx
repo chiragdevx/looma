@@ -249,7 +249,10 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
   const salesGst = isProjected
     ? (activePortfolio.projectedOutputGst ?? null)
     : (activePortfolio.outputGstActivity ?? null);
-  const profitTotalsUnavailable = totalsUnavailable || salesGst == null;
+  // Marketing rules on delivered value; an older API without the field means no such rules
+  const marketingCosts = activePortfolio.marketingCosts === undefined ? 0 : activePortfolio.marketingCosts;
+  const marketingBreakdown = activePortfolio.marketingCostsBreakdown ?? [];
+  const profitTotalsUnavailable = totalsUnavailable || salesGst == null || marketingCosts == null;
 
   const cogs = isProjected 
     ? (activePortfolio.projectedCogs ?? pnlData?.kpiStrip?.projected?.projectedCogs ?? 0) 
@@ -272,7 +275,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
     ? (activePortfolio.metaSpend ?? activePortfolio.totalSpendWithGst ?? pnlData?.kpiStrip?.projected?.projectedMetaSpend ?? pnlData?.kpiStrip?.metaSpend?.totalSpend ?? (pnlData?.kpiStrip?.metaSpend?.baseSpend ? Number((pnlData.kpiStrip.metaSpend.baseSpend * 1.18).toFixed(2)) : 0)) 
     : (activePortfolio.actualMetaSpend ?? activePortfolio.metaSpend ?? activePortfolio.totalSpendWithGst ?? pnlData?.kpiStrip?.actual?.actualMetaSpend ?? pnlData?.kpiStrip?.metaSpend?.totalSpend ?? 0);
 
-  const totalCosts = cogs + packaging + shipping + fees + adSpend + (salesGst ?? 0) + overheads;
+  const totalCosts = cogs + packaging + shipping + fees + adSpend + (marketingCosts ?? 0) + (salesGst ?? 0) + overheads;
 
   // Profit comes from the server only; a missing figure stays unavailable instead of being rebuilt from partial costs
   const netProfit = isProjected 
@@ -506,6 +509,8 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         shipping={shipping}
         adSpend={adSpend}
         fees={feesUnavailable ? null : fees}
+        marketingCosts={marketingCosts}
+        marketingBreakdown={marketingBreakdown}
         overheads={overheads}
         rawOverheads={rawOverheads}
         overheadsByCategory={overheadsByCategory}
@@ -526,6 +531,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         adSpend={adsUnavailable ? null : adSpend}
         fees={feesUnavailable ? null : fees}
         salesGst={salesGst}
+        marketingBreakdown={marketingBreakdown}
         overheads={overheads}
         rawOverheads={rawOverheads}
         overheadsByCategory={overheadsByCategory}

@@ -141,6 +141,14 @@ function getDaysInMonth(year, monthIndex) {
 }
 
 /**
+ * Amount a prorated manual cost deducts from profit: the base amount plus any tax that cannot be
+ * claimed as input credit. Claimable tax stays out of profit, like other input GST.
+ */
+export function manualCostProfitAmount(prorated) {
+  return Number((prorated.baseAmount + prorated.taxAmount - prorated.eligibleItc).toFixed(2));
+}
+
+/**
  * Computes the calendar-aware prorated cost for a specific date window.
  * - Full calendar months within the window equal exactly 100% of the monthly amount.
  * - Partial months calculate the exact proportion: daysInMonthOverlap / daysInThatCalendarMonth.

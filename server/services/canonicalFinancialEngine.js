@@ -4,7 +4,7 @@ import { resolveInsightAttribution, deduplicateMetaInsights } from './metaAdsSer
 import { getShiprocketStoreScope, isShipmentInStoreScope } from './shiprocketDirectService.js';
 import { resolveCanonicalDateRange } from '../utils/dateResolver.js';
 import { FINANCIAL_PROVENANCE, GST_PROVENANCE, DATE_BASIS, createFinancialValue } from '../domain/financialClassification.js';
-import { calculateProratedManualCost } from '../domain/manualCostsContract.js';
+import { calculateProratedManualCost, manualCostProfitAmount } from '../domain/manualCostsContract.js';
 import { classifyPaymentMode } from './paymentClassifierService.js';
 import { reconcileFulfillmentActivity, verifyCommerceLineOutcomes } from './fulfillmentReadService.js';
 import { readWorkspaceSettings } from './workspaceSettingsService.js';
@@ -944,7 +944,7 @@ export async function buildCommercialCohort({
   const rawManualCosts = await queryAllAsync(
     'SELECT * FROM manual_costs WHERE tenant_id = ? AND (is_active IS NOT FALSE)',
     [tenantId]
-  ).catch(() => []);
+  );
   let portfolioManualOverheads = 0;
   let portfolioManualItc = 0;
   const skuManualOverheadsMap = new Map();
@@ -975,10 +975,10 @@ export async function buildCommercialCohort({
           skuManualOverheadsMap.set(nSku, { base: 0, itc: 0 });
         }
         const skObj = skuManualOverheadsMap.get(nSku);
-        skObj.base += prorated.baseAmount;
+        skObj.base += manualCostProfitAmount(prorated);
         skObj.itc += prorated.eligibleItc;
       } else {
-        portfolioManualOverheads += prorated.baseAmount;
+        portfolioManualOverheads += manualCostProfitAmount(prorated);
         portfolioManualItc += prorated.eligibleItc;
       }
     }
