@@ -20,16 +20,26 @@ export default function GlobalSyncControl() {
 
   const handleSyncClick = async () => {
     if (isSyncing) return;
-    await syncCurrentContext();
+    await syncCurrentContext({ manual: true, scope: 'range', isQuick: false });
   };
-  const scopeRequired = lastSyncResult?.providers?.lorrigo?.scopeRequired;
+  const providers = lastSyncResult?.providers;
+  const scopeRequired = providers?.lorrigo?.scopeRequired;
   const failedChannels = (lastSyncResult?.failed || []).filter(channel => channel !== 'Lorrigo' || !scopeRequired);
+  const verificationLines = [
+    ['Shopify', providers?.shopify],
+    ['Meta Ads', providers?.meta],
+    ['Shiprocket', providers?.shiprocket],
+    ['Lorrigo', providers?.lorrigo]
+  ].filter(([, outcome]) => outcome?.verification || outcome?.error)
+    .map(([name, outcome]) => `${name}: ${outcome.verification?.matched ? outcome.verification.message : outcome.error}`);
   const details = [
     failedChannels.length && `Refresh failed for ${failedChannels.join(', ')}.`,
     scopeRequired && 'Choose this store’s Lorrigo channels in Connections.',
-    failedChannels.length && 'Open Connections for details.'
-  ].filter(Boolean).join(' ');
-  const syncTitle = details || 'Refresh linked workspace channels';
+    failedChannels.length && 'Open Connections for details.',
+    providers?.range && `Checked ${providers.range.startDate} – ${providers.range.endDate}:`,
+    ...(providers?.range ? verificationLines : [])
+  ].filter(Boolean).join('\n');
+  const syncTitle = details || 'Re-read the selected date range from every linked channel and verify the counts';
 
   return (
     <div className="inline-flex items-center gap-2">

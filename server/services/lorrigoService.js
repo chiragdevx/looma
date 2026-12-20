@@ -143,11 +143,25 @@ export async function listLorrigoPickupAddresses(apiKey) {
   }
 }
 
-export async function listLorrigoOrders({ apiKey, startDate, endDate, awbNumbers }) {
-  if (!apiKey) throw new Error('Connect Lorrigo to read orders.');
-  const signal = AbortSignal.timeout(25000);
-  const orders = [];
+class IncompleteOrderListError extends Error {}
+
+// Lorrigo reports hasMore: false on page 1 even when totalPages > 1, so paging follows totalPages
+// and the result must match the reported total. A list that shifts while paging is read again once.
+export async function listLorrigoOrders(selection) {
+  if (!selection?.apiKey) throw new Error('Connect Lorrigo to read orders.');
+  const signal = AbortSignal.timeout(45000);
+  try {
+    return await readLorrigoOrderPages(selection, signal);
+  } catch (error) {
+    if (!(error instanceof IncompleteOrderListError)) throw error;
+    return readLorrigoOrderPages(selection, signal);
+  }
+}
+
+async function readLorrigoOrderPages({ apiKey, startDate, endDate, awbNumbers }, signal) {
+  const orders = new Map();
   const seenPages = new Set();
+  let total = null;
 
   for (let page = 1; ; page += 1) {
     const url = new URL('https://app.lorrigo.com/api/v2/orders');
@@ -179,12 +193,23 @@ export async function listLorrigoOrders({ apiKey, startDate, endDate, awbNumbers
     if (!Array.isArray(data?.orders)) throw new Error('Lorrigo returned an unexpected orders response.');
 
     const pageKey = JSON.stringify(data.orders.map(order => [order.id, order.shipmentId, order.awb]));
-    const hasMore = data.hasMore ?? (page < Number(data.totalPages));
+    const totalPages = Number(data.totalPages);
+    const hasMore = Number.isSafeInteger(totalPages) ? page < totalPages : data.hasMore === true;
     if (seenPages.has(pageKey) || (hasMore && !data.orders.length)) {
-      throw new Error('Lorrigo could not return a complete order list for this date range.');
+      throw new IncompleteOrderListError('Lorrigo could not return a complete order list for this date range.');
     }
     seenPages.add(pageKey);
-    orders.push(...data.orders);
-    if (!hasMore) return orders;
+    for (const order of data.orders) {
+      orders.set(String(order.shipmentId || order.id || order.awb || orders.size), order);
+    }
+    if (Number.isSafeInteger(Number(data.total))) total = Number(data.total);
+    if (!hasMore) break;
   }
+
+  if (total != null && orders.size !== total) {
+    throw new IncompleteOrderListError(`Lorrigo returned ${orders.size} of ${total} orders for this date range.`);
+  }
+  const result = [...orders.values()];
+  result.providerTotal = total;
+  return result;
 }

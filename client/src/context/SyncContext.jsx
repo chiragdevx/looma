@@ -19,7 +19,8 @@ export function SyncProvider({ children }) {
     selectedSku, 
     datePreset, 
     startDate, 
-    endDate 
+    endDate,
+    includeToday
   } = useGlobalFilters();
 
   const [isSyncing, setIsSyncing] = useState(false);
@@ -115,7 +116,7 @@ export function SyncProvider({ children }) {
     setIsSyncing(true);
     setSyncState('RUNNING');
     setLastSyncResult(null);
-    setSyncMessage('Refreshing workspace channels…');
+    setSyncMessage(overrides.manual ? 'Re-reading the selected range from every channel…' : 'Refreshing workspace channels…');
     setProviderProgress({
       shopify: { status: 'RUNNING', records: 0, error: null },
       shiprocket: { status: 'RUNNING', records: 0, error: null },
@@ -130,6 +131,7 @@ export function SyncProvider({ children }) {
         preset: datePreset,
         startDate,
         endDate,
+        includeToday,
         forceSync: true,
         syncCatalog: overrides.syncCatalog || false,
         ...overrides
@@ -210,7 +212,7 @@ export function SyncProvider({ children }) {
         }, 300);
       }
     }
-  }, [datePreset, startDate, endDate, triggerRefresh]);
+  }, [datePreset, startDate, endDate, includeToday, triggerRefresh]);
 
   syncCurrentContextRef.current = syncCurrentContext;
 

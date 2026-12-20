@@ -433,6 +433,9 @@ export async function syncLiveMetaInsights({ tenantId, adAccountId, accessToken,
   let isLiveApi = false;
   let liveInsightsCount = 0;
   let lastError = null;
+  const failedAccounts = new Set();
+  const truncatedAccounts = new Set();
+  const syncedAccountIds = [];
   const products = await queryAllAsync('SELECT * FROM products WHERE tenant_id = ?', [cleanTenantId]).catch(() => []);
 
   // Clean up legacy aggregate rows in the date range being synced to eliminate duplicate spend
@@ -449,6 +452,7 @@ export async function syncLiveMetaInsights({ tenantId, adAccountId, accessToken,
     const rawAccId = String(acc.id || acc.accountId || '').trim();
     if (!rawAccId) continue;
     const formattedId = rawAccId.startsWith('act_') ? rawAccId : `act_${rawAccId}`;
+    syncedAccountIds.push(rawAccId);
     const productEvidenceCache = { ads: new Map() };
     const accName = acc.name || formattedId;
     const bId = acc.businessId || null;
@@ -563,6 +567,7 @@ export async function syncLiveMetaInsights({ tenantId, adAccountId, accessToken,
         if (!response.ok || data.error) {
           const errMsg = data.error?.message || `Meta API request failed with HTTP ${response.status}`;
           lastError = errMsg;
+          failedAccounts.add(formattedId);
           console.error(`Meta API sync error for account ${formattedId}:`, errMsg);
           break;
         }
@@ -692,8 +697,10 @@ export async function syncLiveMetaInsights({ tenantId, adAccountId, accessToken,
           break;
         }
       }
+      if (fetchUrl && accountInsightsCount >= 10000) truncatedAccounts.add(formattedId);
     } catch (err) {
       lastError = err.message;
+      failedAccounts.add(formattedId);
       console.error(`Meta API account sync exception for ${formattedId}:`, err.message);
     }
   }
@@ -719,7 +726,11 @@ export async function syncLiveMetaInsights({ tenantId, adAccountId, accessToken,
     isLiveApi,
     accountsSynced: targetAccounts.length,
     liveInsightsCount,
-    totalInsightsInDb: Number(countRow?.count) || 0
+    totalInsightsInDb: Number(countRow?.count) || 0,
+    syncedAccountIds,
+    failedAccounts: [...failedAccounts],
+    truncatedAccounts: [...truncatedAccounts],
+    lastError
   };
 }
 

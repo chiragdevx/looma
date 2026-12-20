@@ -136,3 +136,27 @@ test('NDR recovery requires a timestamped outcome after a delivery exception', (
   assert.equal(stats.activeUnresolvedCases, 1);
   assert.equal(stats.activeRatePct, 50);
 });
+
+test('NDR recovery resolves a recorded failed attempt from the current outcome when event times are missing', () => {
+  const stats = summarizeProviderNdr([
+    shipment('one', 'lorrigo', 'DELIVERED', 'COD', { hadNdr: true }),
+    shipment('two', 'lorrigo', 'ACTIVE_RTO', 'COD', { hadNdr: true }),
+    shipment('three', 'lorrigo', 'FINAL_RTO', 'COD', { hadNdr: true }),
+    shipment('four', 'lorrigo', 'IN_TRANSIT', 'COD', { hadNdr: true }),
+    shipment('five', 'lorrigo', 'DELIVERED', 'COD')
+  ]);
+  assert.equal(stats.deliveredCases, 1);
+  assert.equal(stats.finalRtoCases, 2);
+  assert.equal(stats.activeUnresolvedCases, 1);
+  assert.equal(stats.totalNdrCases, 4);
+  assert.equal(stats.activeRatePct, 33.3);
+});
+
+test('a recorded NDR on either provider copy of a shared parcel is kept', () => {
+  const { packages } = reconcileFulfillmentActivity([
+    shipment('one', 'shiprocket', 'DELIVERED', 'COD'),
+    shipment('one', 'lorrigo', 'DELIVERED', 'COD', { hadNdr: true })
+  ], []);
+  assert.equal(packages.length, 1);
+  assert.equal(summarizeProviderNdr(packages).deliveredCases, 1);
+});

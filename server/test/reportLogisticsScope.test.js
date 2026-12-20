@@ -5,7 +5,7 @@ import pg from 'pg';
 import { closeDb, executeAsync, getDb, queryOneAsync } from '../db/database.js';
 import { getLogisticsScope, saveLogisticsScope, withFulfillmentReportReads } from '../services/logisticsScopeService.js';
 import { matchesLorrigoScope } from '../services/fulfillmentReadService.js';
-import { getConnectorFreshnessContract, syncActiveWindowIfNeeded } from '../services/incrementalSyncService.js';
+import { getConnectorFreshnessContract, syncActiveWindowIfNeeded, verifySyncCounts } from '../services/incrementalSyncService.js';
 import { encryptCredentials } from '../utils/credentialCrypto.js';
 import { getConnectorSyncRuns, triggerConnectorSync } from '../services/connectionManager.js';
 
@@ -193,5 +193,47 @@ test('workspace refresh reads Lorrigo only for a saved scope and skips unlinked 
   assert.equal(run.recordsFetched, 1);
 
   await assert.rejects(triggerConnectorSync({ tenantId: otherTenant, provider: 'lorrigo' }), /disconnected/i);
+  assert.equal(providerFetch.mock.callCount(), 2);
+});
+
+test('sync verification fails when the provider total or stored rows differ from what was read', () => {
+  assert.equal(verifySyncCounts({ unit: 'orders', providerTotal: 144, read: 144, stored: 144 }).matched, true);
+  const short = verifySyncCounts({ unit: 'orders', providerTotal: 144, read: 100, stored: 100 });
+  assert.equal(short.matched, false);
+  assert.match(short.message, /read 100 of 144 orders/);
+  const stale = verifySyncCounts({ unit: 'orders', providerTotal: 10, read: 10, stored: 12, expectedStored: 9 });
+  assert.match(stale.message, /Looma stores 12 orders for this range, expected 9/);
+});
+
+test('a manual sync re-reads the selected range and verifies the Lorrigo total', localOnly, async t => {
+  const tenantId = randomUUID();
+  t.after(async () => {
+    await executeAsync('DELETE FROM logistics_scope_pickup_locations WHERE tenant_id = ?', [tenantId]);
+    await executeAsync('DELETE FROM logistics_scope_channels WHERE tenant_id = ?', [tenantId]);
+    await executeAsync('DELETE FROM logistics_connections WHERE tenant_id = ?', [tenantId]);
+    await executeAsync('DELETE FROM tenant_connections WHERE tenant_id = ?', [tenantId]);
+    await executeAsync('DELETE FROM settings WHERE key IN (?, ?)', [`sync_state_lorrigo_${tenantId}`, `logistics_scope_${tenantId}_lorrigo`]);
+  });
+  const providerFetch = t.mock.method(globalThis, 'fetch', async url => {
+    const page = Number(new URL(url).searchParams.get('page'));
+    const ids = page === 1 ? ['a', 'b'] : ['c'];
+    return Response.json({
+      orders: ids.map(id => ({ id, channelCode: id === 'c' ? 'other-channel' : 'shop-channel' })),
+      total: 3, page, totalPages: 2, hasMore: false
+    });
+  });
+  await executeAsync(`INSERT INTO tenant_connections
+    (id, tenant_id, provider, category, display_name, status, enabled, credentials_encrypted)
+    VALUES (?, ?, 'lorrigo', 'LOGISTICS', 'Lorrigo', 'CONNECTED', TRUE, ?)`,
+    [randomUUID(), tenantId, encryptCredentials({ apiKey: 'fixture-key' })]);
+  await saveLogisticsScope({ tenantId, provider: 'lorrigo', channels: [{ channelId: 'shop-channel', pickupLocations: null }] });
+
+  const result = await syncActiveWindowIfNeeded(tenantId, { manual: true, preset: 'custom', startDate: '2026-12-01', endDate: '2026-12-20' });
+  assert.deepEqual(result.range, { startDate: '2026-12-01', endDate: '2026-12-20' });
+  assert.equal(result.lorrigo.success, true);
+  assert.equal(result.lorrigo.ordersRead, 2);
+  assert.deepEqual([result.lorrigo.verification.providerTotal, result.lorrigo.verification.read, result.lorrigo.verification.inScope], [3, 3, 2]);
+  const params = new URL(providerFetch.mock.calls[0].arguments[0]).searchParams;
+  assert.deepEqual([params.get('from_date'), params.get('to_date')], ['2026-12-01', '2026-12-20']);
   assert.equal(providerFetch.mock.callCount(), 2);
 });

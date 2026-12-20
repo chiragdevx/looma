@@ -209,6 +209,7 @@ LOOMA adheres to strict double-entry and contribution-margin financial identitie
 
 - **Services**: `productDeliveryRateService.js` retains the established Shiprocket-only report. `providerDeliveryRateService.js` uses the shared fulfillment cohort for a single additional logistics source or for Overview.
 - **Ownership**: Delivery Rates and its projected-rate consumers use source-derived delivery evidence. Overview deduplicates parcels and orders before calculating rates from delivered orders and RTOs, including active returns. An active return remains physically in progress and is not a completed return for accounting. Orders with unknown payment mode contribute to the provider blended rate only. A rate with no eligible orders is `null`.
+- **Provider NDR Recovery**: A parcel with a recorded failed delivery attempt but no NDR event times (Lorrigo's order list carries only the latest tracking event) resolves by its current outcome: delivered counts as recovered, an active or completed RTO counts as failed, anything else stays open.
 - **Provider History**: Where the report includes an additional logistics source, monthly history shows observed outcomes. The existing Shiprocket-only monthly snapshots retain their original calculation and versioning.
 - **Monthly Snapshots**: `monthly_delivery_rate_snapshots` freezes historical observed and final delivery rates per closed month with versioning and provenance tracking.
 
@@ -424,6 +425,7 @@ graph TD
 
 ## 19. Architecture Change Log
 
+- **2026-12-20** — Lorrigo order reads page by `totalPages` and must match the provider `total`. Manual Sync re-reads the selected range from each connected provider and verifies provider totals against records read and stored. Provider NDR Recovery uses a recorded failed attempt when event times are unavailable.
 - **2026-12-16** — CM3 deducts Marketing Cost Rules charged as a percentage of delivered order value (projected delivered sales in Projected; confirmed delivered sales in Live Actuals).
 - **2026-12-16** — P&L portfolio overhead includes product-assigned manual costs once; product-filtered P&L excludes shared portfolio overhead and includes only costs assigned to that product's SKU. Overheads include GST that cannot be claimed as input credit.
 - **2026-12-16** — Delivery-rate reports and their projected-rate consumers count active RTOs as failed forward deliveries alongside completed RTOs. Physical return completion and Live Actuals remain separate. Existing frozen Shiprocket snapshots are not rewritten.

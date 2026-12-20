@@ -1,5 +1,5 @@
 import { queryOneAsync, queryAllAsync, executeAsync } from '../db/database.js';
-import { getShopifyCredentials, getKolkataDateString, normalizeShopifyDates, resolveLineItemProduct, syncLiveShopifyOrders, syncShopifyCatalog } from './shopifyService.js';
+import { countShopifyOrders, getShopifyCredentials, getKolkataDateString, normalizeShopifyDates, resolveLineItemProduct, syncLiveShopifyOrders, syncShopifyCatalog } from './shopifyService.js';
 import { getConnectorDecryptedCredentials } from './connectionManager.js';
 import { getMetaCredentials, resolveInsightAttribution, syncLiveMetaInsights } from './metaAdsService.js';
 import { getShiprocketAuthToken, getShiprocketShipments, getShiprocketOrders, getShiprocketStoreScope, isShipmentInStoreScope, normalizeShiprocketStatus, backfillShiprocketNdrEventHistory, saveShiprocketOrderGeography } from './shiprocketDirectService.js';
@@ -64,6 +64,24 @@ async function setConnectorState(tenantId, provider, state) {
 /**
  * Calculates provider freshness status based on lastSuccessAt
  */
+// Compares what a sync read with the provider's own total and with what Looma stores for the range.
+export function verifySyncCounts({ unit, providerTotal = null, read, stored = null, expectedStored = read, problems = [] }) {
+  const issues = [...problems];
+  if (providerTotal != null && read !== providerTotal) issues.push(`read ${read} of ${providerTotal} ${unit}`);
+  if (stored != null && stored !== expectedStored) issues.push(`Looma stores ${stored} ${unit} for this range, expected ${expectedStored}`);
+  const counted = providerTotal != null ? `${read} of ${providerTotal}` : `${read}`;
+  return {
+    unit, providerTotal, read, stored, matched: issues.length === 0,
+    message: issues.length ? issues.join('; ') : `${counted} ${unit} verified`
+  };
+}
+
+function withVerification(result, verification) {
+  return verification.matched
+    ? { ...result, verification }
+    : { ...result, success: false, verification, error: `Verification failed: ${verification.message}.` };
+}
+
 export function calculateFreshnessStatus(lastSuccessAt) {
   if (!lastSuccessAt) return 'STALE';
   const ageMs = Date.now() - new Date(lastSuccessAt).getTime();
@@ -144,7 +162,10 @@ export async function syncShopifyIncremental(tenantId, options = {}) {
     }
 
     let updatedSince = options.updatedSince;
-    if (!updatedSince && (options.scope === 'recent' || options.isQuick)) {
+    if (options.verify) {
+      // A full-range read returns the current state of every order created in the range.
+      updatedSince = null;
+    } else if (!updatedSince && (options.scope === 'recent' || options.isQuick)) {
       const days = options.days || 3;
       updatedSince = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     } else if (!updatedSince && state.lastSuccessAt) {
@@ -174,7 +195,7 @@ export async function syncShopifyIncremental(tenantId, options = {}) {
     }
     await setConnectorState(cleanTenantId, 'shopify', state);
 
-    return {
+    const outcome = {
       success: result.success !== false,
       ordersFetched: result.ordersFetched || 0,
       linesUpserted: result.linesUpserted || 0,
@@ -183,6 +204,17 @@ export async function syncShopifyIncremental(tenantId, options = {}) {
       lastSuccessAt: completedTime,
       error: result.error || null
     };
+    if (!options.verify || !outcome.success) return outcome;
+
+    const [providerTotal, storedRow] = await Promise.all([
+      countShopifyOrders({ tenantId: cleanTenantId, creds, dateFrom, dateTo }),
+      queryOneAsync('SELECT COUNT(DISTINCT shopify_order_id) AS count FROM shopify_orders WHERE tenant_id = ? AND date >= ? AND date <= ?',
+        [cleanTenantId, dateFrom, dateTo])
+    ]);
+    return withVerification(outcome, verifySyncCounts({
+      unit: 'orders', providerTotal, read: result.createdRangeOrders,
+      stored: Number(storedRow?.count ?? 0), expectedStored: result.createdRangeOrders - result.createdRangeTestOrders
+    }));
   } catch (err) {
     state.lastFailureAt = new Date().toISOString();
     await setConnectorState(cleanTenantId, 'shopify', state);
@@ -233,12 +265,26 @@ export async function syncMetaIncremental(tenantId, options = {}) {
     state.recordsSynced = result.insightsIngested || result.insightsFetched || 0;
     await setConnectorState(cleanTenantId, 'meta', state);
 
-    return {
+    const outcome = {
       success: true,
-      insightsUpserted: result.insightsIngested || result.insightsFetched || 0,
-      insightsFetched: result.insightsFetched || 0,
+      insightsUpserted: result.liveInsightsCount ?? result.insightsIngested ?? result.insightsFetched ?? 0,
+      insightsFetched: result.liveInsightsCount ?? result.insightsFetched ?? 0,
       lastSuccessAt: completedTime
     };
+    if (!options.verify) return outcome;
+
+    const accounts = result.syncedAccountIds ?? [];
+    const storedRow = accounts.length
+      ? await queryOneAsync(`SELECT COUNT(*) AS count FROM meta_insights WHERE tenant_id = ? AND date >= ? AND date <= ?
+          AND ad_account_id IN (${accounts.map(() => '?').join(', ')})`, [cleanTenantId, sinceDate, untilDate, ...accounts])
+      : { count: 0 };
+    return withVerification(outcome, verifySyncCounts({
+      unit: 'ad insight rows', read: outcome.insightsFetched, stored: Number(storedRow?.count ?? 0),
+      problems: [
+        ...(result.failedAccounts ?? []).map(account => `ad account ${account} failed: ${result.lastError || 'Meta returned an error'}`),
+        ...(result.truncatedAccounts ?? []).map(account => `ad account ${account} stopped at 10,000 rows`)
+      ]
+    }));
   } catch (err) {
     state.lastFailureAt = new Date().toISOString();
     state.lastError = err.message;
@@ -279,7 +325,7 @@ export async function syncShiprocketCurrentSnapshot(tenantId, options = {}) {
     // Lookback window: 3 days for fast active mutable sync, 35 days for deep historical sync
     const [y, m, d] = today.split('-').map(Number);
     const lookbackDays = (options.isQuick || options.scope === 'recent') ? (options.days || 3) : 35;
-    const fromDate = options.fromDate || new Date(Date.UTC(y, m - 1, d) - (lookbackDays * 24 * 3600 * 1000)).toISOString().split('T')[0];
+    const fromDate = options.startDate || options.fromDate || new Date(Date.UTC(y, m - 1, d) - (lookbackDays * 24 * 3600 * 1000)).toISOString().split('T')[0];
 
     const upsertItems = [];
     const ordersWithRealAwbs = new Set();
@@ -431,7 +477,7 @@ export async function syncShiprocketCurrentSnapshot(tenantId, options = {}) {
     const allShipPages = [shipPage1Data];
     if (totalShipPages > 1) {
       const remainingShipPages = Array.from({ length: totalShipPages - 1 }, (_, i) => i + 2);
-      const shipResults = await Promise.allSettled(remainingShipPages.map(p => getShiprocketShipments({ from: fromDate, to: today, page: p, perPage: 100 })));
+      const shipResults = await Promise.allSettled(remainingShipPages.map(p => getShiprocketShipments({ from: fromDate, to: today, page: p, perPage: 100, token, tenantId: cleanTenantId })));
       for (const r of shipResults) {
         if (r.status === 'fulfilled') {
           allShipPages.push(r.value.data?.data || (Array.isArray(r.value.data) ? r.value.data : []));
@@ -641,11 +687,21 @@ export async function syncShiprocketCurrentSnapshot(tenantId, options = {}) {
     state.recordsSynced = upsertedCount;
     await setConnectorState(cleanTenantId, 'shiprocket', state);
 
-    return {
+    const outcome = {
       success: true,
       shipmentsUpserted: upsertedCount,
       lastSuccessAt: completedTime
     };
+    if (!options.verify) return outcome;
+
+    const reportedTotal = pagination => Number.isSafeInteger(Number(pagination.total)) ? Number(pagination.total) : null;
+    const orderCheck = verifySyncCounts({ unit: 'orders', providerTotal: reportedTotal(ordPagination), read: allOrders.length });
+    const shipmentCheck = verifySyncCounts({ unit: 'shipments', providerTotal: reportedTotal(shipPagination), read: allShipments.length });
+    return withVerification(outcome, {
+      ...orderCheck,
+      matched: orderCheck.matched && shipmentCheck.matched,
+      message: `${orderCheck.message}; ${shipmentCheck.message}`
+    });
   } catch (err) {
     state.lastFailureAt = new Date().toISOString();
     await setConnectorState(cleanTenantId, 'shiprocket', state);
@@ -653,7 +709,7 @@ export async function syncShiprocketCurrentSnapshot(tenantId, options = {}) {
   }
 }
 
-export async function refreshLorrigo(tenantId, { recent = true, days = 3, startDate, endDate, preset } = {}) {
+export async function refreshLorrigo(tenantId, { recent = true, days = 3, startDate, endDate, preset, verify = false } = {}) {
   const todayStr = getKolkataTodayString();
   const since = new Date(`${todayStr}T00:00:00Z`);
   since.setUTCDate(since.getUTCDate() - Math.min(30, Math.max(1, Number(days) || 3)));
@@ -667,13 +723,17 @@ export async function refreshLorrigo(tenantId, { recent = true, days = 3, startD
     lastSyncStartedAt: startedAt, lastSyncCompletedAt: completedAt, lastSuccessAt: completedAt,
     lastFailureAt: null, lastSourceCursor: cleanEnd, freshnessStatus: 'LIVE', recordsSynced: orders.length
   });
-  return { success: true, ordersRead: orders.length, lastSuccessAt: completedAt };
+  const outcome = { success: true, ordersRead: orders.length, lastSuccessAt: completedAt };
+  if (!verify) return outcome;
+  const verification = verifySyncCounts({ unit: 'orders', providerTotal: orders.providerTotal, read: orders.providerRead });
+  return withVerification(outcome, { ...verification, inScope: orders.length, message: `${verification.message} (${orders.length} in scope)` });
 }
 
 /**
  * Decides whether to refresh mutable windows or serve instant historical records
  */
-export async function syncActiveWindowIfNeeded(tenantId, { startDate, endDate, preset, forceSync, syncCatalog, scope = 'recent', days = 3, isQuick = true } = {}) {
+export async function syncActiveWindowIfNeeded(tenantId, { startDate, endDate, preset, includeToday, forceSync, syncCatalog, scope = 'recent', days = 3, isQuick = true, manual = false } = {}) {
+  if (manual) return syncSelectedRange(tenantId, { startDate, endDate, preset, includeToday, syncCatalog });
   const cleanTenantId = (tenantId || 'buddhaji').trim();
   const todayStr = getKolkataTodayString();
   
@@ -691,24 +751,7 @@ export async function syncActiveWindowIfNeeded(tenantId, { startDate, endDate, p
 
   const statuses = await getSyncConnectionStatuses(cleanTenantId);
   const active = provider => syncEligibleStatuses.has(statuses[provider]);
-  const run = async (label, task) => {
-    const startedAt = Date.now();
-    let timeout;
-    try {
-      const result = await Promise.race([
-        task(),
-        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(`${label} refresh timed out.`)), 12000); })
-      ]);
-      console.log(`[SYNC_PROVIDER] ${label} completed in ${Date.now() - startedAt}ms`);
-      return result;
-    } catch (error) {
-      if (error.scopeRequired) return { success: false, scopeRequired: true, error: error.message };
-      console.error(`[SYNC_PROVIDER] ${label} error after ${Date.now() - startedAt}ms:`, error.message);
-      return { success: false, error: error.message };
-    } finally {
-      clearTimeout(timeout);
-    }
-  };
+  const run = providerRunner(12000);
 
   const recent = isQuick || scope === 'recent';
 
@@ -725,6 +768,53 @@ export async function syncActiveWindowIfNeeded(tenantId, { startDate, endDate, p
   return {
     refreshed: true,
     reason: 'ACTIVE_WINDOW_INCREMENTAL_REFRESH',
+    shopify, meta, shiprocket, lorrigo, catalog
+  };
+}
+
+function providerRunner(timeoutMs) {
+  return async (label, task) => {
+    const startedAt = Date.now();
+    let timeout;
+    try {
+      const result = await Promise.race([
+        task(),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(`${label} refresh timed out.`)), timeoutMs); })
+      ]);
+      console.log(`[SYNC_PROVIDER] ${label} completed in ${Date.now() - startedAt}ms`);
+      return result;
+    } catch (error) {
+      if (error.scopeRequired) return { success: false, scopeRequired: true, error: error.message };
+      console.error(`[SYNC_PROVIDER] ${label} error after ${Date.now() - startedAt}ms:`, error.message);
+      return { success: false, error: error.message };
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+}
+
+// Manual Sync: re-reads the whole selected range from every connected provider and verifies the counts.
+async function syncSelectedRange(tenantId, { startDate, endDate, preset, includeToday, syncCatalog }) {
+  const cleanTenantId = String(tenantId).trim();
+  const { cleanStart, cleanEnd } = resolveCanonicalDateRange({ preset, startDate, endDate, includeToday });
+  const statuses = await getSyncConnectionStatuses(cleanTenantId);
+  const active = provider => syncEligibleStatuses.has(statuses[provider]);
+  // Providers run in parallel inside the 60-second hosted request limit.
+  const run = providerRunner(45000);
+  const range = { startDate: cleanStart, endDate: cleanEnd, scope: 'range', isQuick: false, verify: true };
+
+  const [shopify, meta, shiprocket, lorrigo, catalog] = await Promise.all([
+    active('shopify') ? run('Shopify', () => syncShopifyIncremental(cleanTenantId, range)) : null,
+    active('meta') ? run('Meta Ads', () => syncMetaIncremental(cleanTenantId, range)) : null,
+    active('shiprocket') ? run('Shiprocket', () => syncShiprocketCurrentSnapshot(cleanTenantId, { ...range, maxPages: 100, maxAwbs: 2 })) : null,
+    active('lorrigo') ? run('Lorrigo', () => refreshLorrigo(cleanTenantId, { recent: false, startDate: cleanStart, endDate: cleanEnd, verify: true })) : null,
+    active('shopify') && syncCatalog ? run('Shopify catalog', () => syncShopifyCatalog({ tenantId: cleanTenantId })) : null
+  ]);
+
+  return {
+    refreshed: true,
+    reason: 'MANUAL_SELECTED_RANGE_REFRESH',
+    range: { startDate: cleanStart, endDate: cleanEnd },
     shopify, meta, shiprocket, lorrigo, catalog
   };
 }

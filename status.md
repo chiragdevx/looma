@@ -6,7 +6,7 @@
 ---
 
 ### Last Updated
-**2026-12-16**
+**2026-12-20**
 
 ---
 
@@ -41,6 +41,7 @@
 - The Fit Company P&L needs landed COGS, packaging cost and GST slab for its 6 synced products, plus payment-gateway and checkout fee rates, before margins can be computed.
 - [ ] **The Fit Company payment and courier settlement** — Shopify returned 47 COD orders and 9 Razorpay payments for November 12–December 11. Shopify Admin's order transaction fee field is for Shopify Payments. The signed-in Test cost list has two seeded defaults from December 7: 2% when the Shopify order tag does not contain COD (9 matches) and 0.65% when it contains Magic (56 matches). Neither is a confirmed merchant rate. The fee preview counts distinct orders but takes only the first matching Shopify item amount on orders with multiple items. The combined projection bypasses Dynamic Cost rules and uses COD to determine checkout fee eligibility. Projected fees and final profit remain unavailable. The user will supply Razorpay as a Dynamic Cost. Actual Razorpay fees, any separate Shopify bill charges, and itemized courier tax require records from the billing providers.
 - [ ] **The Fit Company delivery coverage** — November 12–December 11 has 56 Shopify orders. Shopify reports 24 unfulfilled lines without tracking; all 32 tracked lines were located in Lorrigo. Four have OUT_FOR_PICKUP, which LOOMA has not classified yet, and two have CANCELLED_SHIPMENT while Shopify still says fulfilled. These account for the 30 unverified lines. One shipment is delivered. The orders query also filters by order creation date; Lorrigo supports a separate delivery-date filter. A fixture reproduced a shared-SKU matching gap. [Lorrigo List Orders](https://speeding-trinity-410975.docs.buildwithfern.com/lorrigo-public-api-v2/orders/list-orders.md)
+- [ ] **Lorrigo dashboard basis** — Looma's Lorrigo reports filter by order creation date and count orders, including orders not yet booked and cancelled orders. Lorrigo's Shipments dashboard counts forward shipments by AWB-assigned date. For Dec 1–20 Looma shows 28 RTO and Lorrigo shows 29; the extra RTO order was created in November. The production Lorrigo scope now includes `SFX_brands`.
 - [ ] **Actuals delivered-sales export** — The two Excel export paths read placed sales into the Delivered Sales column. For November 12–December 11, current product rows hold ₹37,394.40 placed and ₹599 confirmed delivered. The Live Actuals summary correctly shows ₹599 as Confirmed Delivered Cash. The exports need to use the same delivery evidence.
 
 - [ ] **Test Marketing response time** — The latest signed-in seven-day filter change displayed 47 campaigns after 7.4 seconds. It took 6.9 seconds to first byte, including 6.9 seconds of report calculation. The previous measurement took 18.6 seconds to first byte, including 9.0 seconds of calculation. The latest 30-day calculation took 5.3 seconds. Hosted samples are variable.
@@ -62,6 +63,8 @@
 
 ## Recently Completed Milestones
 
+1. **2026-12-20** — Lorrigo reads every page: Lorrigo reports `hasMore: false` on page 1, so reading now follows `totalPages`. A read whose count differs from Lorrigo's `total` is retried once and then fails. Previously every Lorrigo report saw only the 100 newest orders: Dec 1–20 showed 20 delivered of 34. NDR Recovery now counts Lorrigo's per-order `ndr` record, resolved by the parcel's current outcome. The Sync button now re-reads the whole selected range from Shopify, Meta, Shiprocket and Lorrigo, with a 45-second limit per provider. It waits for an automatic sync already running instead of reusing that run's result. It compares the provider's total with the records read and stored, and marks a provider failed on mismatch; the tooltip lists each result. Automatic sync on page load keeps the 3-day refresh.
+
 1. **2026-12-16** — Marketing Cost Rules: Cost & Fee Rules gained category Marketing Costs and basis Delivered Order Value; the P&L deducts them before CM3 and lists each rule in the (i) popovers, Money Spent card and breakdown. Live Neon (`the-fit-company`): added "Marketing commission" 5% from 2026-11-01 (replaced rule "pratham"); replaced "Miscellaneous expenses" with Warehouse rent ₹11,000 and Calling rent ₹3,000 monthly from 2026-11-01. Deployed to https://looma-kappa-two.vercel.app (commit `f666f97`).
 
 1. **2026-12-16** — P&L lists each operating cost separately in the (i) popovers, the Money Spent card and the Cost & Profit Breakdown; it includes SKU-allocated manual costs in portfolio totals and excludes shared overhead from product-filtered views. Overheads now deduct GST that cannot be claimed as input credit. Manual-cost read errors propagate instead of appearing as zero. Deployed with `f666f97`.
@@ -81,5 +84,3 @@
 1. **2026-12-12** — Lorrigo automatic key recovery. The connect dialog accepts an optional Lorrigo login (stored encrypted with the key). When Lorrigo rejects the saved key (401/403), `lorrigoAuthRecovery.js` logs in, regenerates or creates the API key, and saves it; the probe runs at most every 5 minutes per tenant, with a 10-minute cooldown after a failed recovery (connection shows ERROR). Orders reads retry 5xx and network failures with backoff. The login/key endpoints (`/auth/login`, `/users/api-keys`) are undocumented and not yet confirmed against a live account.
 
 1. **2026-12-11** — Signed-in LOOMA Test verified that the existing Lorrigo API key can directly retrieve an original Zoho tax invoice. The read-only check selects a published invoice linked to a verified Shopify parcel, checks the PDF signature and returns only access status. The signed-out request is blocked. All 26 focused cases and the scoped PDF access fixture passed.
-
-1. **2026-12-11** — Lorrigo Billing and Passbook browser requests confirmed the saved-key API routes. All 20 lines of a published invoice reconciled their billed components. Signed-in LOOMA Test now reads invoice categories automatically as Live Actuals opens and after Sync. Eight matched parcels showed ₹810, comprising ₹498 forward shipping and ₹312 excess weight. Six invoice categories show only for rows that reconcile exactly. Passbook stays separate, and both the invoice detail API and seller CSV lacked per-parcel GST. Lorrigo Sync succeeded. Twenty-six focused cases and the client build passed.

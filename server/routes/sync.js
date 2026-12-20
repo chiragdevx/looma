@@ -22,30 +22,35 @@ function getTenantId(req) {
 const activeQuickSyncs = new Map();
 
 // Refresh the linked sources for the authenticated workspace.
+// A manual Sync never reuses an automatic run's result: it waits for that run, then reads the selected range again.
 router.post('/quick', async (req, res) => {
   const t0 = Date.now();
   let tenantId;
+  let syncPromise;
   try {
     tenantId = getTenantId(req);
-    const { startDate, endDate, preset, dateFrom, dateTo, forceSync, syncCatalog, scope = 'recent', days = 3, isQuick = true } = req.body || {};
+    const { startDate, endDate, preset, dateFrom, dateTo, includeToday, forceSync, syncCatalog, scope = 'recent', days = 3, isQuick = true, manual = false } = req.body || {};
 
-    // Deduplication / Coalescing: Join existing in-flight sync if one is already running for this tenant
-    if (activeQuickSyncs.has(tenantId)) {
+    const inFlight = activeQuickSyncs.get(tenantId);
+    if (inFlight && !manual) {
       console.log(`[SYNC_QUICK] Attaching to existing in-flight sync for tenant=${tenantId}`);
-      const joinedResult = await activeQuickSyncs.get(tenantId);
+      const joinedResult = await inFlight;
       return res.json({ success: true, data: joinedResult, coalesced: true });
     }
+    if (inFlight) await inFlight.catch(() => {});
 
-    console.log(`[SYNC_QUICK] Started for tenant=${tenantId}, scope=${scope}, days=${days}`);
-    const syncPromise = syncActiveWindowIfNeeded(tenantId, {
+    console.log(`[SYNC_QUICK] Started for tenant=${tenantId}, scope=${manual ? 'manual range' : scope}, days=${days}`);
+    syncPromise = syncActiveWindowIfNeeded(tenantId, {
       startDate: startDate || dateFrom,
       endDate: endDate || dateTo,
       preset: preset || 'last30d',
+      includeToday,
       forceSync: !!forceSync,
       syncCatalog: !!syncCatalog,
       scope,
       days,
-      isQuick: isQuick !== false
+      isQuick: isQuick !== false,
+      manual: !!manual
     });
 
     activeQuickSyncs.set(tenantId, syncPromise);
@@ -57,7 +62,7 @@ router.post('/quick', async (req, res) => {
     console.error(`[SYNC_QUICK ERROR] after ${Date.now() - t0}ms:`, err);
     res.status(500).json({ success: false, error: err.message });
   } finally {
-    if (tenantId) {
+    if (tenantId && syncPromise && activeQuickSyncs.get(tenantId) === syncPromise) {
       activeQuickSyncs.delete(tenantId);
     }
   }

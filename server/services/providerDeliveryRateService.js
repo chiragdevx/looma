@@ -83,7 +83,10 @@ export function summarizeProviderNdr(packages) {
   for (const item of packages) {
     if (!item.awb) continue;
     if (!item.firstNdrAt) {
-      if (item.status === 'ACTIVE_NDR') activeUnresolvedCases++;
+      // Without NDR event times, a recorded failed attempt is resolved by the parcel's current outcome.
+      if (item.hadNdr && item.status === 'DELIVERED') deliveredCases++;
+      else if (item.hadNdr && ['ACTIVE_RTO', 'FINAL_RTO'].includes(item.status)) finalRtoCases++;
+      else if (item.hadNdr || item.status === 'ACTIVE_NDR') activeUnresolvedCases++;
       continue;
     }
     if (item.status === 'DELIVERED' && item.deliveredAt > item.firstNdrAt) deliveredCases++;

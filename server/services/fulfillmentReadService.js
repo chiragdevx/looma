@@ -96,13 +96,21 @@ export async function readScopedLorrigoOrders(tenantId, dates) {
     throw error;
   }
   const orders = await readLorrigoOrders(tenantId, dates);
-  return orders.filter(order => matchesLorrigoScope(order, scope.channels));
+  const scoped = orders.filter(order => matchesLorrigoScope(order, scope.channels));
+  scoped.providerTotal = orders.providerTotal ?? null;
+  scoped.providerRead = orders.length;
+  return scoped;
 }
 
 function parseVerifiedQuantity(value) {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
   const quantity = Number(value);
   return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
+}
+
+// The orders list carries only the latest tracking event; its ndr record shows a failed delivery attempt.
+function hasLorrigoNdrRecord(ndr) {
+  return Boolean(ndr && typeof ndr === 'object' && !Array.isArray(ndr) && (Number(ndr.attempts) > 0 || ndr.id));
 }
 
 function lorrigoRecord(order, connectedStore, includeRateRequest) {
@@ -133,7 +141,8 @@ function lorrigoRecord(order, connectedStore, includeRateRequest) {
     orderValue: /^\d+(?:\.\d{1,2})?$/.test(orderAmount) ? Number(orderAmount) : null,
     trackedDispatch: [...eventsByStage.keys()].some(stage => dispatchedStatuses.has(stage)),
     deliveredAt: eventsByStage.get('DELIVERED'), returnedAt: eventsByStage.get('FINAL_RTO'),
-    firstNdrAt: eventsByStage.get('ACTIVE_NDR'), payment: paymentType(order.paymentType),
+    firstNdrAt: eventsByStage.get('ACTIVE_NDR'), hadNdr: hasLorrigoNdrRecord(order.ndr),
+    payment: paymentType(order.paymentType),
     products: products.map(product => ({
       sku: text(product.sku || product.SKU || product.skuCode),
       name: text(product.name || product.productName),
@@ -320,6 +329,7 @@ export function reconcileFulfillmentActivity(records, commerceRows, filters = {}
       providers: [...new Set([...(existing?.providers ?? []), item.provider])],
       needsProviderFreight: Boolean(existing?.needsProviderFreight || (item.provider !== 'shiprocket' && !Number.isFinite(item.ledgerFreight))),
       firstNdrAt: [item.firstNdrAt, existing?.firstNdrAt].filter(Boolean).sort((a, b) => a - b)[0],
+      hadNdr: Boolean(existing?.hadNdr || item.hadNdr),
       ledgerFreight: item.ledgerFreight ?? existing?.ledgerFreight ?? null,
       ledgerForwardFreight: item.ledgerForwardFreight ?? existing?.ledgerForwardFreight ?? null,
       ledgerGst: item.ledgerGst ?? existing?.ledgerGst ?? null

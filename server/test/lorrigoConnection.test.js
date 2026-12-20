@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fetchWithRetry, mintLorrigoApiKey, testLorrigoConnection } from '../services/lorrigoService.js';
+import { fetchWithRetry, listLorrigoOrders, mintLorrigoApiKey, testLorrigoConnection } from '../services/lorrigoService.js';
 
 test('requires an API key before making a request', async (t) => {
   const fetchMock = t.mock.method(globalThis, 'fetch');
@@ -90,4 +90,23 @@ test('reports bad logins and logins without a usable session token', async (t) =
 
   t.mock.method(globalThis, 'fetch', async () => Response.json({ requiresOtp: true }));
   assert.equal((await mintLorrigoApiKey({ email: 'a@b.test', password: 'secret1' })).code, 'UNSUPPORTED_LOGIN');
+});
+
+const orderPage = (ids, page, total, totalPages) =>
+  Response.json({ orders: ids.map(id => ({ id, shipmentId: `s${id}` })), total, page, totalPages, hasMore: false });
+
+test('reads every order page even when Lorrigo reports hasMore false on page 1', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async url =>
+    new URL(url).searchParams.get('page') === '1' ? orderPage([1, 2], 1, 3, 2) : orderPage([3], 2, 3, 2));
+  const orders = await listLorrigoOrders({ apiKey: 'fixture-key', startDate: '2026-12-01', endDate: '2026-12-20' });
+  assert.deepEqual(orders.map(order => order.id), [1, 2, 3]);
+  assert.equal(orders.providerTotal, 3);
+  assert.equal(fetchMock.mock.callCount(), 2);
+});
+
+test('rereads once and then rejects an order list that does not match the reported total', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async url =>
+    new URL(url).searchParams.get('page') === '1' ? orderPage([1, 2], 1, 4, 2) : orderPage([2], 2, 4, 2));
+  await assert.rejects(listLorrigoOrders({ apiKey: 'fixture-key' }), /returned 2 of 4 orders/);
+  assert.equal(fetchMock.mock.callCount(), 4);
 });

@@ -682,8 +682,9 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
     // When syncing a specific date range, query created_at_min/max.
     // When incremental sync specifies updatedSince, query updated_at_min.
     const orderMap = new Map();
+    const createdRangeOrderIds = new Set();
 
-    const fetchOrdersForUrl = async (initialUrl) => {
+    const fetchOrdersForUrl = async (initialUrl, seenIds) => {
       let pageUrl = initialUrl;
       let retryCount = 0;
 
@@ -710,6 +711,7 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
         for (const ord of json.orders) {
           if (ord && ord.id) {
             orderMap.set(String(ord.id), ord);
+            seenIds?.add(String(ord.id));
           }
         }
 
@@ -726,7 +728,7 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
     } else {
       // Primary fetch by created_at date range
       const url = `https://${activeCreds.storeDomain}/admin/api/2024-01/orders.json?status=any&limit=250&created_at_min=${encodeURIComponent(fromIso)}&created_at_max=${encodeURIComponent(toIso)}`;
-      await fetchOrdersForUrl(url);
+      await fetchOrdersForUrl(url, createdRangeOrderIds);
 
       // If updatedSince is provided (e.g. background polling or active mutable window), also fetch recently touched orders
       if (updatedSince) {
@@ -912,6 +914,8 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
     return {
       success: true,
       ordersFetched: allOrdersFetchedCount,
+      createdRangeOrders: createdRangeOrderIds.size,
+      createdRangeTestOrders: [...createdRangeOrderIds].filter(id => orderMap.get(id)?.test).length,
       ordersIngested: liveOrdersIngested,
       linesUpserted: lineItemRecords.length
     };
@@ -928,6 +932,17 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
 }
 
 export const syncShopifyOrders = syncLiveShopifyOrders;
+
+// Shopify's own count of orders created in the range, used to verify a sync read every order.
+export async function countShopifyOrders({ tenantId, creds, dateFrom, dateTo }) {
+  const { fromIso, toIso } = normalizeShopifyDates(dateFrom, dateTo);
+  const url = `https://${creds.storeDomain}/admin/api/2024-01/orders/count.json?status=any&created_at_min=${encodeURIComponent(fromIso)}&created_at_max=${encodeURIComponent(toIso)}`;
+  const response = await fetchShopifySyncPage({ tenantId, credentials: creds, url, timeoutMs: 15000 });
+  if (!response.ok) throw shopifyReadError('orders', response.status);
+  const count = Number((await response.json().catch(() => null))?.count);
+  if (!Number.isSafeInteger(count)) throw new Error('Shopify did not return an order count.');
+  return count;
+}
 
 /**
  * Returns order breakdown (Prepaid vs COD ratio) per product for a date window
