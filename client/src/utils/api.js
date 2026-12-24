@@ -294,6 +294,7 @@ export const api = {
 
   // Intelligence OS Aggregation APIs
   getIntelligenceOverview: (params = {}) => fetchJson(`/intelligence/overview${buildQueryString(params)}`),
+  getDailyPnl: (params = {}) => fetchJson(`/intelligence/pnl/daily${buildQueryString(params)}`, { noCache: true }),
   getIntelligenceLogistics: (params = {}, options) => fetchJson(`/intelligence/logistics${buildQueryString(params)}`, options),
   getLorrigoRateEstimate: (params = {}) => fetchJson(`/intelligence/logistics/lorrigo/rate-estimate${buildQueryString(params)}`, { noCache: true }),
   getLorrigoWalletActivity: (params = {}) => fetchJson(`/intelligence/logistics/lorrigo/wallet-activity${buildQueryString(params)}`, { noCache: true }),

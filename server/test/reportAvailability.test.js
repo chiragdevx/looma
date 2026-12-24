@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import pg from 'pg';
+import express from 'express';
 import { closeDb, executeAsync, getDb } from '../db/database.js';
+import intelligenceRouter from '../routes/intelligence.js';
 import { getCanonicalIntelligenceData } from '../services/intelligenceReadService.js';
 import { getLifetimeTerminalStats } from '../services/productDeliveryRateService.js';
 
@@ -14,6 +16,25 @@ const date = '2026-06-01';
 const selection = { startDate: date, endDate: date, includeHourlyMeta: false };
 
 test.after(closeDb);
+
+test('daily P&L endpoint returns scoped unavailable data and rejects invalid ranges', options, async t => {
+  const app = express();
+  app.use((req, res, next) => { req.tenantId = randomUUID(); next(); });
+  app.use('/api/intelligence', intelligenceRouter);
+  const server = await new Promise(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const base = `http://127.0.0.1:${server.address().port}/api/intelligence/pnl/daily`;
+  const response = await fetch(`${base}?startDate=2026-06-01&endDate=2026-06-02`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.data.rows.length, 2);
+  assert.equal(body.data.rows[0].projected.available, false);
+  assert.equal(body.data.rows[0].liveActuals.ebitda, null);
+  const invalid = await fetch(`${base}?startDate=2024-99-99&endDate=2025-01-01`);
+  assert.equal(invalid.status, 400);
+});
 
 test('empty workspace reports require Shopify order and billed freight evidence', options, async () => {
   const report = await getCanonicalIntelligenceData({ ...selection, tenantId: randomUUID() });
@@ -49,6 +70,8 @@ test('campaign reporting preserves provider totals and excludes coverage from an
   }
   const full = await getCanonicalIntelligenceData({ ...selection, tenantId: workspace });
   const marketing = await getCanonicalIntelligenceData({ ...selection, tenantId: workspace, includeFreshness: false });
+  const daily = await getCanonicalIntelligenceData({ ...selection, tenantId: workspace, includeFreshness: false, includeDailyPnl: true });
+  const otherDaily = await getCanonicalIntelligenceData({ ...selection, tenantId: otherWorkspace, includeFreshness: false, includeDailyPnl: true });
 
   assert.equal(full.coverage.shopify.totalRecords, 1);
   assert.equal(full.coverage.meta.totalRecords, 1);
@@ -64,6 +87,11 @@ test('campaign reporting preserves provider totals and excludes coverage from an
   assert.deepEqual(marketing.dataAvailability, full.dataAvailability);
   assert.ok(full.freshness);
   assert.equal(marketing.freshness, null);
+  assert.equal(daily.pnl.daily.rows[0].placedGmv, 100);
+  assert.equal(otherDaily.pnl.daily.rows[0].placedGmv, 0);
+  assert.equal(daily.pnl.daily.rows[0].projected.available, false);
+  assert.equal(daily.pnl.daily.rows[0].projected.ebitda, null);
+  assert.equal(daily.pnl.daily.rows[0].liveActuals.ebitda, null);
 
   const shopifyFunnel = marketing.marketing.funnelJourney;
   assert.equal(shopifyFunnel.purchaseSource, 'shopify');

@@ -6,7 +6,7 @@
 ---
 
 ### Last Updated
-**2026-12-20**
+**2026-12-23**
 
 ---
 
@@ -15,8 +15,8 @@
 - **Production Live**: `https://looma.greenpixxel.com` (Vercel + GoDaddy DNS + Oracle Cloud Always Free PostgreSQL 16 on `140.245.29.113:5432`)
 - **LOOMA Test**: [The Fit Company P&L](https://looma-lorrigo-test.vercel.app/pnl?preset=last_30d&includeToday=true), deployment `dpl_9gWdoJb2fqZ1gjDd6xiEhEmzL2vs`.
 - **Local Frontend App**: Vite Dev Server on `http://localhost:3000`
-- **Local Backend API**: Express on `http://localhost:5000`
-- **Local Database**: PostgreSQL `looma_dev` on `localhost:5432` (connected and healthy)
+- **Local Backend API**: Not running at last check.
+- **Local Database**: PostgreSQL `looma_dev` on `localhost:5432` (connected and healthy; explicitly override `DATABASE_URL` when starting the API because root `.env` points to hosted Neon).
 
 ---
 
@@ -35,10 +35,11 @@
 
 ## Current Known Issues / Backlog
 
+- Root `.env` points to hosted Neon instead of local `looma_dev`, and the backend loads it automatically. Never start the API or run sync/schema operations without explicitly overriding `DATABASE_URL` to local PostgreSQL. This task's live check used a forced read-only database shim; zero writes were attempted.
+- Daily chart values are selected-range P&L allocations, not standalone settled daily ledgers. Live Actuals days remain unavailable when period freight evidence is incomplete. Daily allocation methods and limits are documented in `architecture.md`.
 - P&L operating-cost work is incomplete: Cost & Fee Rules other than Marketing Costs (percentage of delivered order value) are not consistently applied, overlapping costs are not yet withheld from projected profit, and legacy actual fee paths may use estimates. The canonical financial engine (Product 360 settled view) does not apply Marketing Cost Rules yet. Do not treat P&L profit as a complete accounting of all operating costs.
 - P&L backlog: the delivery-rate engine (`productDeliveryRateService.getTenantDeliveryFallbacks`) still defaults to 50% COD / 100% prepaid and reads unprefixed global `settings`; the marketing break-even ROAS card in `intelligenceReadService.js` uses fixed 1.85/2.65 ROAS and 0.5 prepaid share; refunded units are not credited back to COGS (restock unknown). 21 pre-existing failures across delivery-rate, channel audit, payment classification, Shiprocket retention and Shopify ingestion suites are unchanged.
 - Delivery regression check on 2026-12-16: three database-dependent Shiprocket hard gates failed on local S336 variant count and missing expected S533/delivered shipment volumes. The focused provider tests and 43 financial identity assertions passed.
-- The Fit Company P&L needs landed COGS, packaging cost and GST slab for its 6 synced products, plus payment-gateway and checkout fee rates, before margins can be computed.
 - [ ] **The Fit Company payment and courier settlement** — Shopify returned 47 COD orders and 9 Razorpay payments for November 12–December 11. Shopify Admin's order transaction fee field is for Shopify Payments. The signed-in Test cost list has two seeded defaults from December 7: 2% when the Shopify order tag does not contain COD (9 matches) and 0.65% when it contains Magic (56 matches). Neither is a confirmed merchant rate. The fee preview counts distinct orders but takes only the first matching Shopify item amount on orders with multiple items. The combined projection bypasses Dynamic Cost rules and uses COD to determine checkout fee eligibility. Projected fees and final profit remain unavailable. The user will supply Razorpay as a Dynamic Cost. Actual Razorpay fees, any separate Shopify bill charges, and itemized courier tax require records from the billing providers.
 - [ ] **The Fit Company delivery coverage** — November 12–December 11 has 56 Shopify orders. Shopify reports 24 unfulfilled lines without tracking; all 32 tracked lines were located in Lorrigo. Four have OUT_FOR_PICKUP, which LOOMA has not classified yet, and two have CANCELLED_SHIPMENT while Shopify still says fulfilled. These account for the 30 unverified lines. One shipment is delivered. The orders query also filters by order creation date; Lorrigo supports a separate delivery-date filter. A fixture reproduced a shared-SKU matching gap. [Lorrigo List Orders](https://speeding-trinity-410975.docs.buildwithfern.com/lorrigo-public-api-v2/orders/list-orders.md)
 - [ ] **Lorrigo dashboard basis** — Looma's Lorrigo reports filter by order creation date and count orders, including orders not yet booked and cancelled orders. Lorrigo's Shipments dashboard counts forward shipments by AWB-assigned date. For Dec 1–20 Looma shows 28 RTO and Lorrigo shows 29; the extra RTO order was created in November. The production Lorrigo scope now includes `SFX_brands`.
@@ -63,6 +64,8 @@
 
 ## Recently Completed Milestones
 
+1. **2026-12-23** — Added an independent Daily Profit & Loss section with date, ledger and fixed-cost controls, chart options, summary and breakdown. The endpoint allocates period totals across days and withholds profit when period evidence is unavailable. Nine focused domain and local PostgreSQL integration tests passed, including tenant isolation and invalid dates; Vite build and synthetic chart-control checks passed. Local baseline output was byte-identical with daily mode off. Earlier read-only hosted verification reconciled Projected CM3 and EBITDA; Live Actuals stayed unavailable for incomplete freight evidence.
+
 1. **2026-12-20** — Lorrigo reads every page: Lorrigo reports `hasMore: false` on page 1, so reading now follows `totalPages`. A read whose count differs from Lorrigo's `total` is retried once and then fails. Previously every Lorrigo report saw only the 100 newest orders: Dec 1–20 showed 20 delivered of 34. NDR Recovery now counts Lorrigo's per-order `ndr` record, resolved by the parcel's current outcome. The Sync button now re-reads the whole selected range from Shopify, Meta, Shiprocket and Lorrigo, with a 45-second limit per provider. It waits for an automatic sync already running instead of reusing that run's result. It compares the provider's total with the records read and stored, and marks a provider failed on mismatch; the tooltip lists each result. Automatic sync on page load keeps the 3-day refresh.
 
 1. **2026-12-16** — Marketing Cost Rules: Cost & Fee Rules gained category Marketing Costs and basis Delivered Order Value; the P&L deducts them before CM3 and lists each rule in the (i) popovers, Money Spent card and breakdown. Live Neon (`the-fit-company`): added "Marketing commission" 5% from 2026-11-01 (replaced rule "pratham"); replaced "Miscellaneous expenses" with Warehouse rent ₹11,000 and Calling rent ₹3,000 monthly from 2026-11-01. Deployed to https://looma-kappa-two.vercel.app (commit `f666f97`).
@@ -82,5 +85,3 @@
 1. **2026-12-12** — Shopify Dev Dashboard apps (Client ID + Secret, 24-hour renewing token) can be connected from the Advanced tab of the Connect Shopify dialog. The managed-token scope check now accepts any `read_*` scope and still rejects write scopes. Local store connected and synced (45 orders).
 
 1. **2026-12-12** — Lorrigo automatic key recovery. The connect dialog accepts an optional Lorrigo login (stored encrypted with the key). When Lorrigo rejects the saved key (401/403), `lorrigoAuthRecovery.js` logs in, regenerates or creates the API key, and saves it; the probe runs at most every 5 minutes per tenant, with a 10-minute cooldown after a failed recovery (connection shows ERROR). Orders reads retry 5xx and network failures with backoff. The login/key endpoints (`/auth/login`, `/users/api-keys`) are undocumented and not yet confirmed against a live account.
-
-1. **2026-12-11** — Signed-in LOOMA Test verified that the existing Lorrigo API key can directly retrieve an original Zoho tax invoice. The read-only check selects a published invoice linked to a verified Shopify parcel, checks the PDF signature and returns only access status. The signed-out request is blocked. All 26 focused cases and the scoped PDF access fixture passed.

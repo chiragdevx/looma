@@ -1167,6 +1167,31 @@ router.get('/pnl', async (req, res) => {
 });
 
 /**
+ * GET /api/intelligence/pnl/daily
+ * Independent day-by-day P&L series for the selected workspace and date range.
+ */
+router.get('/pnl/daily', async (req, res) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { preset, startDate, endDate, includeToday, productId, paymentMode } = req.query;
+    const canonical = await getCanonicalIntelligenceData({
+      tenantId, preset, startDate, endDate, includeToday, productId, paymentMode,
+      includeHourlyMeta: false, includeDailyPnl: true, includeFreshness: false
+    });
+    res.json({
+      success: true,
+      data: canonical.pnl.daily
+    });
+  } catch (err) {
+    const invalidRange = err.message === 'Daily P&L supports ranges up to 366 days'
+      || err.message === 'A valid startDate and endDate are required for daily P&L';
+    const status = invalidRange ? 400 : 500;
+    console.error('Error fetching daily P&L:', err);
+    res.status(status).json({ success: false, error: err.message });
+  }
+});
+
+/**
  * GET /api/intelligence/product-360/:sku
  * 360-degree Product Story powered by canonical read model
  */

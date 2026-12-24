@@ -203,6 +203,8 @@ LOOMA adheres to strict double-entry and contribution-margin financial identitie
 
 **Strict Isolation Rule**: Projected freight or delivery rate assumptions must NEVER be mixed into or labeled as Live Actuals.
 
+**Daily P&L Chart**: The independent daily chart is a calendar-day allocation of the selected-range Projected or Live Actuals P&L, not a standalone settled daily ledger. Revenue and cost components are distributed using their applicable order, delivery, ad-spend, shipment, or overhead activity weights; paise remainders are assigned deterministically so each available component reconciles exactly to its selected-range total. Actual Shiprocket freight uses dispatch dates, while combined-provider freight without a verified billing date is allocated by order activity. Missing period evidence remains unavailable on the daily rows; it is never converted to zero.
+
 ---
 
 ## 10. Delivery Rate Engine
@@ -425,6 +427,7 @@ graph TD
 
 ## 19. Architecture Change Log
 
+- **2026-12-23** — Added an independent daily P&L chart. Daily amounts allocate the selected-range ledger using activity weights and reconcile to available period totals; the chart is explicitly not a standalone settled daily ledger. Missing evidence remains unavailable.
 - **2026-12-20** — Lorrigo order reads page by `totalPages` and must match the provider `total`. Manual Sync re-reads the selected range from each connected provider and verifies provider totals against records read and stored. Provider NDR Recovery uses a recorded failed attempt when event times are unavailable.
 - **2026-12-16** — CM3 deducts Marketing Cost Rules charged as a percentage of delivered order value (projected delivered sales in Projected; confirmed delivered sales in Live Actuals).
 - **2026-12-16** — P&L portfolio overhead includes product-assigned manual costs once; product-filtered P&L excludes shared portfolio overhead and includes only costs assigned to that product's SKU. Overheads include GST that cannot be claimed as input credit.

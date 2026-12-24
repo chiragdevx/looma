@@ -16,6 +16,7 @@ import { formatIndianCurrency } from '../ui/FinancialValue';
 
 // Simple, Intuitive, Apple-Grade P&L Components
 import SimpleHeroCards from '../pnl/SimpleHeroCards';
+import DailyProfitChart from '../pnl/DailyProfitChart';
 import { useLorrigoFreightEvidence } from '../common/LorrigoRateEstimate';
 import SimpleProfitBar from '../pnl/SimpleProfitBar';
 import SimpleProfitSteps from '../pnl/SimpleProfitSteps';
@@ -520,6 +521,8 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         isLoading={isLoading}
         calculations={calculations}
       />
+
+      <DailyProfitChart productId={productId} />
 
       {/* 3. ACTUAL COST & PROFIT BREAKDOWN (Dynamic Pie Chart with Percentage/Value Toggle) */}
       <SimpleProfitBar

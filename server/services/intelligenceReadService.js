@@ -37,6 +37,7 @@ import { classifyShiprocketShipmentStatus, CANONICAL_SHIPMENT_STATUS } from './s
 import { calculateProratedManualCost, manualCostProfitAmount } from '../domain/manualCostsContract.js';
 import { MARKETING_CATEGORY, applyMarketingRules, resolveMarketingRules } from '../domain/marketingCostRules.js';
 import { applyPostedShipmentEntries, indexPostedShipmentEntries } from './shiprocketFreight.js';
+import { buildDailyPnl, createDailyBuckets } from '../domain/dailyPnl.js';
 
 /**
  * Normalizes an ad set or campaign name to extract its base Creative Concept.
@@ -122,7 +123,7 @@ async function readReportCoverage(tenantId) {
 
 async function buildCanonicalIntelligenceData({
   tenantId, preset, startDate, endDate, includeToday, productId, paymentMode,
-  fulfillmentProvider = 'all', includeHourlyMeta = true, includeFreshness = true
+  fulfillmentProvider = 'all', includeHourlyMeta = true, includeFreshness = true, includeDailyPnl = false
 } = {}) {
   if (!tenantId || typeof tenantId !== 'string' || !tenantId.trim()) {
     throw new Error('Tenant ID is required for getCanonicalIntelligenceData (fail closed)');
@@ -132,7 +133,15 @@ async function buildCanonicalIntelligenceData({
   const activePgFeeRate = tenantFinConfig.pgFeeRate ?? null;
   const activeCheckoutFeeRate = tenantFinConfig.magicCheckoutFeeRate ?? null;
   const { cleanStart, cleanEnd, timezone } = resolveCanonicalDateRange({ preset, startDate, endDate, includeToday });
+  const dailyPnlDates = includeDailyPnl ? createDailyBuckets(cleanStart, cleanEnd) : null;
   const { prevStart, prevEnd } = getPreviousPeriodBounds(cleanStart, cleanEnd);
+  const dailyPnlDrivers = includeDailyPnl ? new Map(dailyPnlDates.map(date => [date, {
+    date, placedGmv: 0, placedUnits: 0, placedOrders: new Set(), prepaidGmv: 0,
+    deliveredRevenue: 0, rtoReversal: 0, refundReversal: 0, placedCogs: 0,
+    deliveredCogs: 0, rtoCogs: 0, metaSpend: 0, freightWeight: 0, freightBaseWeight: 0,
+    overheadWeight: 0
+  }])) : null;
+  const getDailyPnlDriver = date => dailyPnlDrivers?.get(String(date || '').slice(0, 10)) || null;
 
   // Normalize filter inputs
   const cleanProd = String(productId || '').trim().toLowerCase();
@@ -294,6 +303,18 @@ async function buildCanonicalIntelligenceData({
       allocatedSku: mc.allocated_sku,
       isActive: mc.is_active !== false
     };
+    if (dailyPnlDrivers) {
+      const productAllocated = ['PRODUCT_ALLOCATION', 'PRODUCT_DIRECT'].includes(entry.allocationType) && entry.allocatedSku;
+      const costSku = productAllocated ? normalizeSku(entry.allocatedSku) : null;
+      const includedInDailyPortfolio = isAllProduct || (costSku && selectedSkus.has(costSku));
+      if (includedInDailyPortfolio) {
+        for (const date of dailyPnlDates) {
+          const driver = getDailyPnlDriver(date);
+          const proratedDay = calculateProratedManualCost(entry, date, date);
+          driver.overheadWeight += manualCostProfitAmount(proratedDay);
+        }
+      }
+    }
 
     const prorated = calculateProratedManualCost(entry, cleanStart, cleanEnd);
     if (prorated.baseAmount > 0 || prorated.taxAmount > 0) {
@@ -566,6 +587,11 @@ async function buildCanonicalIntelligenceData({
     cg.clicks += clicks;
     cg.purchases += purchases;
     cg.videoViews = (cg.videoViews || 0) + (parseInt(ins.video_views, 10) || 0);
+  }
+  if (dailyPnlDrivers) {
+    for (const [date, driver] of dailyPnlDrivers) {
+      driver.metaSpend = dailyMetaMap.get(date)?.spend ?? 0;
+    }
   }
 
   // 6. Shopify Commerce Aggregations
@@ -1197,6 +1223,15 @@ async function buildCanonicalIntelligenceData({
         lineRecognizedPackaging
       });
     }
+    const dailyDriver = getDailyPnlDriver(orderLines[0]?.date);
+    if (dailyDriver) {
+      dailyDriver.placedGmv += orderTotalGmv;
+      dailyDriver.placedUnits += orderTotalQty;
+      dailyDriver.placedOrders.add(ordIdent);
+      if (isPrepaid) dailyDriver.prepaidGmv += orderTotalGmv;
+      dailyDriver.refundReversal += orderTotalRefund;
+      dailyDriver.placedCogs += orderTotalRecognizedCogs;
+    }
 
     // Accumulate placed units, GMV, and payment mode totals per line/SKU
     if (isPrepaid) {
@@ -1276,6 +1311,10 @@ async function buildCanonicalIntelligenceData({
             deliveredUnitsCount += qty;
             grossDeliveredRevenue += realizedGmv;
             realizedCogs += lineRecognizedCogs;
+            if (dailyDriver) {
+              dailyDriver.deliveredRevenue += realizedGmv;
+              dailyDriver.deliveredCogs += lineRecognizedCogs;
+            }
             verifiedDeliveredGmv += realizedGmv;
             if (isPrepaid) prepaidDeliveredGmv += realizedGmv;
             else deliveredCodGross += realizedGmv;
@@ -1298,6 +1337,13 @@ async function buildCanonicalIntelligenceData({
             break;
           case 'FINAL_RTO':
             if (!isPrepaid) codRtoGmv += ordGmv;
+            if (dailyDriver) {
+              if (!isPrepaid) {
+                dailyDriver.rtoReversal += ordGmv;
+                dailyDriver.refundReversal -= lineRefund;
+              }
+              dailyDriver.rtoCogs += isLineCogsConfigured ? lineRecognizedCogs : 0;
+            }
             if (pf) {
               pf.rtoOrders++;
               if (isPrepaid) pf.prepRtoOrders++;
@@ -1375,6 +1421,10 @@ async function buildCanonicalIntelligenceData({
         deliveredUnitsCount += orderTotalQty;
         grossDeliveredRevenue += orderRealizedGmv;
         realizedCogs += orderTotalRecognizedCogs;
+        if (dailyDriver) {
+          dailyDriver.deliveredRevenue += orderRealizedGmv;
+          dailyDriver.deliveredCogs += orderTotalRecognizedCogs;
+        }
 
         if (isPrepaid) {
           prepaidDeliveredOrdersCount++;
@@ -1413,6 +1463,13 @@ async function buildCanonicalIntelligenceData({
         if (!isPrepaid) {
           codRtoOrdersCount++;
           codRtoGmv += orderTotalGmv;
+        }
+        if (dailyDriver) {
+          if (!isPrepaid) {
+            dailyDriver.rtoReversal += orderTotalGmv;
+            dailyDriver.refundReversal -= orderTotalRefund;
+          }
+          dailyDriver.rtoCogs += orderTotalRecognizedCogs;
         }
         for (const ld of lineDetails) {
           const pf = ld.pf;
@@ -1561,6 +1618,8 @@ async function buildCanonicalIntelligenceData({
 
   for (const s of dispatchedShipments) {
     const cost = getDynamicShipmentCosts(s, s.adjustmentFrom);
+    const freightDate = s.adjustmentFrom || String(s.awb_assign_date || s.order_date || '').slice(0, 10);
+    const freightDriver = getDailyPnlDriver(freightDate);
 
     const cleanOid = String(s.order_id || s.channel_order_id || '').replace(/^#/, '');
     const sSku = String(s.sku || '').trim().toUpperCase();
@@ -1590,6 +1649,10 @@ async function buildCanonicalIntelligenceData({
         return; // Skip if filtered for a different SKU
       }
       const fraction = orderTotalQty > 0 ? (item.qty / orderTotalQty) : (1 / assignedLines.length);
+      if (freightDriver) {
+        freightDriver.freightWeight += fraction * (cost.totalDeductions ?? 0);
+        freightDriver.freightBaseWeight += fraction * (cost.baseFreight ?? 0);
+      }
 
       shiprocketFreightIncomplete ||= cost.totalDeductions === null;
       shiprocketTaxIncomplete ||= cost.gstDeducted === null;
@@ -4235,6 +4298,73 @@ async function buildCanonicalIntelligenceData({
   }
   if (actualFreightIncomplete || !projectedFreightKnown) {
     maskUnverifiedFreightFinancials(result, actualFreightIncomplete, !projectedFreightKnown);
+  }
+  if (dailyPnlDrivers) {
+    const drivers = dailyPnlDates.map(date => {
+      const driver = dailyPnlDrivers.get(date);
+      const placedOrdersForDay = driver.placedOrders.size;
+      const netSales = driver.placedGmv - driver.rtoReversal - driver.refundReversal;
+      return {
+        ...driver,
+        placedOrders: placedOrdersForDay,
+        netSalesWeight: Math.max(0, netSales),
+        cogsWeight: Math.max(0, driver.placedCogs - driver.rtoCogs),
+        freightWeight: shiprocketTaxIncomplete ? driver.freightWeight : driver.freightBaseWeight
+      };
+    });
+    const projectedPortfolio = result.pnl.projected.portfolio;
+    const actualPortfolio = result.pnl.liveActuals.portfolio;
+    const projectedFees = projectedPortfolio.projectedPgFees == null || projectedPortfolio.projectedCheckoutFees == null
+      ? null : Number((projectedPortfolio.projectedPgFees + projectedPortfolio.projectedCheckoutFees).toFixed(2));
+    const actualFees = actualPortfolio.actualPgFees == null || actualPortfolio.actualCheckoutFees == null
+      ? null : Number((actualPortfolio.actualPgFees + actualPortfolio.actualCheckoutFees).toFixed(2));
+    const commonUnavailable = !dataAvailability.commerce || !dataAvailability.advertising || !dataAvailability.logistics;
+    const projectedUnavailable = commonUnavailable || Object.values(result.pnl.projected.availability).some(value => value === false)
+      || projectedPortfolio.projectedOutputGst == null || projectedPortfolio.marketingCosts == null;
+    const actualUnavailable = commonUnavailable || actualFreightIncomplete || unverifiedCommerceOutcomes.lines > 0
+      || Object.values(result.pnl.liveActuals.availability || {}).some(value => value === false)
+      || actualPortfolio.outputGstActivity == null || actualPortfolio.marketingCosts == null;
+    const daily = buildDailyPnl({
+      dates: dailyPnlDates,
+      drivers,
+      projected: {
+        sales: projectedPortfolio.projectedDeliveredRevenue,
+        revenue: projectedPortfolio.projectedBaseNetRevenue,
+        cogs: projectedPortfolio.projectedCogs,
+        packaging: projectedPortfolio.projectedPackagingCost,
+        freight: projectedPortfolio.projectedShippingNetOfGst,
+        fees: projectedFees,
+        adSpend: projectedPortfolio.metaSpend,
+        marketing: projectedPortfolio.marketingCosts,
+        overheads: projectedPortfolio.operatingOverheads,
+        profitWithoutFixed: projectedUnavailable ? null : projectedPortfolio.projectedCm3,
+        profitWithFixed: projectedUnavailable ? null : projectedPortfolio.projectedEbitda
+      },
+      liveActuals: {
+        sales: actualPortfolio.netSalesActivity,
+        revenue: actualPortfolio.netSalesExGst,
+        cogs: actualPortfolio.netCogsActivity,
+        packaging: actualPortfolio.grossPackagingActivity,
+        freight: actualPortfolio.actualLogisticsNetOfGst,
+        fees: actualFees,
+        adSpend: actualPortfolio.actualMetaSpend,
+        marketing: actualPortfolio.marketingCosts,
+        overheads: actualPortfolio.operatingOverheads,
+        profitWithoutFixed: actualUnavailable ? null : actualPortfolio.cm3Activity,
+        profitWithFixed: actualUnavailable ? null : actualPortfolio.liveOperatingEbitda
+      }
+    });
+    result.pnl.daily = {
+      range: { startDate: cleanStart, endDate: cleanEnd, timezone },
+      rows: daily.rows,
+      totals: daily.totals,
+      notes: {
+        allocation: 'This graph allocates selected-range P&L totals across calendar days; it is not a standalone settled daily ledger. Available components reconcile to the selected-period totals, and missing evidence remains unavailable.',
+        actualFreight: mixedSources
+          ? 'Combined-provider freight without a verified billing date is allocated by order activity.'
+          : 'Shiprocket freight follows dispatch date. Adjustments for earlier dispatches within this report window are assigned to the first day of the selected range.'
+      }
+    };
   }
   return result;
 }
