@@ -320,7 +320,7 @@ export default function SimpleProductScoreboard({
       const packaging = (isProjected ? p.projectedPackagingCost : p.grossPackagingActivity) ?? null;
       const isConfigRequired = Boolean(p.isConfigurationRequired || p.hasMissingCogs || p.hasMissingPackaging);
       const productCost = salesUnavailable || isConfigRequired || cogs == null || packaging == null ? null : cogs + packaging;
-      const shipping = shippingUnavailable ? null : (isProjected ? p.projectedShippingFreight : p.actualLogistics ?? p.shipping) ?? null;
+      const shipping = shippingUnavailable ? null : (isProjected ? p.projectedShippingNetOfGst ?? p.projectedShippingFreight : p.actualLogisticsNetOfGst ?? p.actualLogistics ?? p.shipping) ?? null;
       const forwardFreight = p.forwardFreight ?? p.projectedForwardFreight ?? null;
       const rtoFreight = p.rtoFreight ?? p.projectedRtoFreight ?? null;
       const weightDiscrepancy = p.weightDiscrepancy ?? p.projectedWeightDiscrepancy ?? null;

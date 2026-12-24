@@ -118,7 +118,7 @@ function salesCalc(n, isProjected) {
     return {
       title: 'Projected Delivered Sales',
       meaning: 'What you expect to actually collect from the orders placed in this period, after RTO and non-delivery.',
-      formula: 'COD placed sales × COD delivery rate + prepaid placed sales (net of refunds)',
+      formula: 'COD placed sales × COD delivery rate − COD refunds + prepaid placed sales − prepaid refunds',
       rows: [
         { label: 'Expected COD collections', value: n.codSales, note: n.codRate != null ? `COD placed sales × ${pct(n.codRate)} historical COD delivery rate` : 'COD placed sales × historical COD delivery rate' },
         { op: '+', label: 'Prepaid sales kept', value: n.prepaidSales, note: 'Paid upfront; customer refunds removed' },
@@ -176,14 +176,14 @@ function goodsCalc(n, isProjected) {
   return {
     title: 'Goods & Packaging',
     meaning: isProjected
-      ? 'Product cost for the units expected to be delivered, plus packaging for every unit shipped.'
-      : 'Product cost for units ordered, with units returned to stock credited back, plus packaging for every unit shipped.',
+      ? 'Product cost for COD units expected to be delivered and every prepaid unit, because returned prepaid orders are sent again. Packaging covers every unit shipped.'
+      : 'Product cost for units ordered, less COD returns and refunded prepaid returns that went back to stock. Other prepaid returns are sent again. Packaging covers every unit shipped.',
     formula: isProjected
-      ? 'Expected delivered units × landed COGS + placed units × packaging cost'
+      ? '(COD units expected to be delivered + all prepaid units) × landed COGS + placed units × packaging cost'
       : '(Units ordered × landed COGS − RTO units restocked) + units ordered × packaging cost',
     rows: isProjected
       ? [
-          { label: 'Landed COGS', value: n.cogs, note: isNum(n.units) ? `${n.units} expected delivered units${unitCogs != null ? ` × ₹${unitCogs.toFixed(2)}` : ''}` : null },
+          { label: 'Landed COGS', value: n.cogs, note: isNum(n.units) ? `${n.units} units paid for${unitCogs != null ? ` × ₹${unitCogs.toFixed(2)}` : ''}` : null },
           { op: '+', label: 'Packaging', value: n.packaging, note: isNum(n.placedUnits) ? `${n.placedUnits} placed units` : null },
           { op: '=', label: 'Goods & packaging', value: total }
         ]

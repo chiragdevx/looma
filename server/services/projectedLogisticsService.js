@@ -163,9 +163,15 @@ export function buildLogisticsHierarchyIndex(allShipments, minSampleThreshold = 
     entry.paymentModeCounts.set(pMode, (entry.paymentModeCounts.get(pMode) || 0) + 1);
   }
 
+  // A parcel without a recorded charge says nothing about cost, so it must not pull the average down.
+  const isPriced = s => s.total_deductions != null && Number.isFinite(Number(s.total_deductions))
+    && !/^(PENDING_|SR_)/i.test(String(s.awb_code ?? ''))
+    && !(Number(s.total_deductions) === 0 && /CANCEL/i.test(`${s.status ?? ''} ${s.raw_status ?? ''}`));
+
   // Group by AWB to track distinct AWBs accurately
   const awbMap = new Map();
   for (const s of allShipments) {
+    if (!isPriced(s)) continue;
     const awb = s.awb_code || s.shipment_id || s.id || `ship_${Math.random()}`;
     if (!awbMap.has(awb)) awbMap.set(awb, []);
     awbMap.get(awb).push(s);

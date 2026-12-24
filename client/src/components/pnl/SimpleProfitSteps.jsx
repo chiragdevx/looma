@@ -83,7 +83,9 @@ export default function SimpleProfitSteps({
   const ebitda = includeFixedExpenses
     ? (isProjected ? portfolio.projectedEbitda : portfolio.liveOperatingEbitda ?? portfolio.ebitda)
     : (isProjected ? portfolio.projectedCm3 : portfolio.cm3Activity ?? portfolio.cm3);
-  const roas = isProjected ? portfolio.projectedDeliveredRoas : portfolio.actualRoas;
+  const marketingCosts = portfolio.marketingCosts ?? null;
+  const roas = netSalesGross != null && adSpend > 0 ? Number((netSalesGross / adSpend).toFixed(2)) : null;
+  const shareOfSales = (amount, digits = 0) => netSalesGross > 0 && amount != null ? `${((amount / netSalesGross) * 100).toFixed(digits)}%` : '—';
   const deliveryRate = isProjected ? (portfolio.canonicalDeliveryRate ?? portfolio.portfolioProjectedDeliveryRate) : portfolio.actualClosedDeliveryRate;
 
   const steps = [
@@ -128,7 +130,7 @@ export default function SimpleProfitSteps({
       amountLabel: 'Gross Profit Left',
       deduction: cogs + packaging,
       deductionLabel: 'Cost of Products & Boxes',
-      tag: `${deliveredRev > 0 && cm1 != null ? ((cm1 / deliveredRev) * 100).toFixed(0) : 0}% Gross Margin`,
+      tag: `${shareOfSales(cm1)} Gross Margin`,
       tagColor: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
       icon: Package,
       plainExplanation: `Making the products cost ₹${Math.round(cogs).toLocaleString('en-IN')} (restocked RTO units credited back) and packaging boxes cost ₹${Math.round(packaging).toLocaleString('en-IN')}. After paying this, you have ₹${Math.round(cm1).toLocaleString('en-IN')} in Gross Profit left.`,
@@ -147,7 +149,7 @@ export default function SimpleProfitSteps({
       amountLabel: 'Direct Profit Left',
       deduction: shipping == null || fees == null ? null : shipping + fees,
       deductionLabel: 'Courier & Gateway Charges',
-      tag: `${deliveredRev > 0 ? ((cm2 / deliveredRev) * 100).toFixed(0) : 0}% Direct Margin`,
+      tag: `${shareOfSales(cm2)} Direct Margin`,
       tagColor: 'bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20',
       icon: Truck,
       plainExplanation: shippingUnavailable || feesUnavailable || shipping == null || fees == null
@@ -186,7 +188,8 @@ export default function SimpleProfitSteps({
         <Step6MarketingChart
           isProjected={isProjected}
           data={{
-            deliveredRevenue: deliveredRev,
+            sales: netSalesGross,
+            marketingCosts,
             directProfit: cm2,
             cm2: cm2,
             adSpend,
@@ -228,7 +231,7 @@ export default function SimpleProfitSteps({
             return 'Fixed Operating Overheads';
           })()
         : `Fixed Overheads Excluded (₹${Math.round(rawOverheads || 0).toLocaleString('en-IN')})`,
-      tag: `${deliveredRev > 0 ? ((ebitda / deliveredRev) * 100).toFixed(1) : 0}% ${includeFixedExpenses ? 'Net Margin' : 'CM3 Margin'}`,
+      tag: `${shareOfSales(ebitda, 1)} ${includeFixedExpenses ? 'Net Margin' : 'CM3 Margin'}`,
       tagColor: ebitda >= 0 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20',
       icon: CheckCircle2,
       plainExplanation: includeFixedExpenses

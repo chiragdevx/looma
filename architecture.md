@@ -203,7 +203,15 @@ LOOMA adheres to strict double-entry and contribution-margin financial identitie
 
 **Strict Isolation Rule**: Projected freight or delivery rate assumptions must NEVER be mixed into or labeled as Live Actuals.
 
-**Daily P&L Chart**: The independent daily chart is a calendar-day allocation of the selected-range Projected or Live Actuals P&L, not a standalone settled daily ledger. Revenue and cost components are distributed using their applicable order, delivery, ad-spend, shipment, or overhead activity weights; paise remainders are assigned deterministically so each available component reconciles exactly to its selected-range total. Actual Shiprocket freight uses dispatch dates, while combined-provider freight without a verified billing date is allocated by order activity. Missing period evidence remains unavailable on the daily rows; it is never converted to zero.
+**Daily P&L Chart**: Each day is calculated from its own orders, products, returns, ad spend and prorated overheads. Period-level rates (delivery rate, average courier cost) apply to every day in the range. Days may differ from the period total only by rounding, which goes to the largest day; a larger gap means some activity has no day, so that component is withheld. Actual Shiprocket freight uses dispatch dates. Missing evidence is never converted to zero.
+
+**Returned Prepaid Orders**: Prepaid orders returned to origin are sent again. The sale is kept and the full product cost is charged in both ledgers. Stock is credited back only when the customer was fully refunded. The extra courier charge for the second parcel is not modelled in Projected.
+
+**Percentages**: Margins and cost shares on the P&L page divide by sales after returns and refunds, including GST.
+
+**Product-Filtered Reports**: Revenue, ads and costs must share the same product scope. A product carries its matched ads plus an equal share of catalog-wide ads, measured across all active products sold in the period. In combined-courier workspaces, ads without a verified product stay in the store total and the filtered product's profit is unavailable.
+
+**Ad Break-Even**: Break-even ROAS is placed order value ÷ (projected CM2 − marketing rules), against ad spend including GST. Target ROAS also reserves the target return on projected sales. With missing costs or no orders there is no threshold, and a product that loses money before ads has no break-even. Thresholds are multiplied by 1.18 when a screen shows spend before GST. Sales credited to an ad are Meta purchases × observed average order value and must be labelled as estimates. Metrics Meta does not supply are never filled from benchmarks.
 
 ---
 
@@ -427,6 +435,7 @@ graph TD
 
 ## 19. Architecture Change Log
 
+- **2026-12-24** — Accounting corrections: daily P&L days are calculated from their own facts; returned prepaid orders keep their product cost; product-filtered reports scope ad spend; ad break-even comes from the projected P&L; delivery and RTO rates use delivered ÷ (delivered + active and completed RTO) on every fulfillment view; Shiprocket-only freight projections charge each order once and ignore unpriced parcels; scheduled product costs start on their effective date.
 - **2026-12-23** — Added an independent daily P&L chart. Daily amounts allocate the selected-range ledger using activity weights and reconcile to available period totals; the chart is explicitly not a standalone settled daily ledger. Missing evidence remains unavailable.
 - **2026-12-20** — Lorrigo order reads page by `totalPages` and must match the provider `total`. Manual Sync re-reads the selected range from each connected provider and verifies provider totals against records read and stored. Provider NDR Recovery uses a recorded failed attempt when event times are unavailable.
 - **2026-12-16** — CM3 deducts Marketing Cost Rules charged as a percentage of delivered order value (projected delivered sales in Projected; confirmed delivered sales in Live Actuals).

@@ -3,11 +3,7 @@ import { requireWorkspaceEditor } from '../middleware/auth.js';
 import { isFulfillmentReport } from '../services/fulfillmentReadService.js';
 import { getProviderDeliveryRates, getProviderDeliveryHistory } from '../services/providerDeliveryRateService.js';
 import { queryAllAsync, queryOneAsync, executeAsync } from '../db/database.js';
-import { 
-  getCostHistory, 
-  addCostVersion, 
-  previewCostVersionImpact, 
-} from '../services/costHistoryService.js';
+import { getCostHistory, addCostVersion, previewCostVersionImpact, getAllCostHistoryGrouped, withCurrentCosts } from '../services/costHistoryService.js';
 import { 
   getAllProductDeliveryRates, 
   setManualProductDeliveryRate,
@@ -310,6 +306,9 @@ router.post('/delivery-rates/freeze-cohorts', async (req, res) => {
   }
 });
 
+// gst_percent is always a percentage, so 1 means 1%. The older slab field also accepts a fraction such as 0.05.
+const gstFraction = (value, isPercent) => isPercent || value > 1 ? Number((value / 100).toFixed(4)) : value;
+
 // GET all products — supports ?status=active|archived|all (default: all for backward compat)
 router.get('/', async (req, res) => {
   try {
@@ -330,6 +329,9 @@ router.get('/', async (req, res) => {
         [tenantId]
       );
     }
+
+    const costHistory = await getAllCostHistoryGrouped(tenantId);
+    products = products.map(product => withCurrentCosts(product, costHistory));
 
     // Compute catalog metadata for accurate UI metrics
     // Active = status is 'active' OR status column doesn't exist yet (migrating rows)
@@ -584,7 +586,7 @@ router.post('/:id/cost-version', async (req, res) => {
           return res.status(400).json({ success: false, error: 'GST Rate must be between 0% and 100%' });
         }
         // Convert human percentage (e.g. 5 -> 0.05, 18 -> 0.18) or preserve 0/decimal
-        gstNum = parsed > 1 ? Number((parsed / 100).toFixed(4)) : parsed;
+        gstNum = gstFraction(parsed, gst_percent !== undefined || gstPercent !== undefined);
       }
     }
 
@@ -635,7 +637,7 @@ router.post('/bulk-cost-version', async (req, res) => {
     if (rawGst !== undefined && rawGst !== null && rawGst !== '') {
       const parsed = parseFloat(rawGst);
       if (!isNaN(parsed) && parsed >= 0 && parsed <= 100) {
-        gstNum = parsed > 1 ? Number((parsed / 100).toFixed(4)) : parsed;
+        gstNum = gstFraction(parsed, gst_percent !== undefined);
       }
     }
 

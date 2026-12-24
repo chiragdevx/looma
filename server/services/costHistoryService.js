@@ -67,6 +67,28 @@ export async function getAllCostHistoryGrouped(tenantId) {
   return map;
 }
 
+// The version in force now, or the last one that was. A version dated in the future is never used early.
+export function currentCostVersion(versions = [], now = Date.now()) {
+  const covering = resolveCostVersion(new Date(now), versions);
+  if (covering) return covering;
+  return versions.filter(version => new Date(version.effective_from).getTime() <= now).at(-1) ?? null;
+}
+
+// The products table caches current costs when they are saved, so a scheduled change needs this to start on its date.
+export function withCurrentCosts(product, historyMap) {
+  const versions = (historyMap.get(normalizeSku(product.sku) || product.id) ?? [])
+    .filter(version => !version.product_id || version.product_id === product.id);
+  const version = currentCostVersion(versions);
+  if (!version) return product;
+  const known = (value, fallback) => value == null || Number.isNaN(Number(value)) ? fallback : Number(value);
+  return {
+    ...product,
+    landed_cogs: known(version.landed_cogs, product.landed_cogs),
+    packaging_cost: known(version.packaging_cost, product.packaging_cost),
+    product_gst_slab: known(version.product_gst_slab, product.product_gst_slab)
+  };
+}
+
 /**
  * Resolves the applicable cost version for a specific SKU/product and order creation timestamp.
  * 
@@ -446,34 +468,7 @@ export async function syncCurrentProductEconomicsCache({ productId, sku, tenantI
 
   if (versions.length === 0) return null;
 
-  const nowTime = Date.now();
-  let currentVersion = null;
-
-  // 1. If an open-ended version exists (effective_to is null), it is the canonical current active version
-  const openEndedVersion = versions.find(v => !v.effective_to);
-  if (openEndedVersion) {
-    currentVersion = openEndedVersion;
-  } else {
-    // 2. Check if any finite version covers current timestamp
-    for (const v of versions) {
-      const fromTime = new Date(v.effective_from).getTime();
-      const toTime = v.effective_to ? new Date(v.effective_to).getTime() : Infinity;
-      if (!isNaN(fromTime) && nowTime >= fromTime && nowTime < toTime) {
-        currentVersion = v;
-        break;
-      }
-    }
-
-    // 3. Fallback to latest past version, or latest overall
-    if (!currentVersion) {
-      const pastVersions = versions.filter(v => new Date(v.effective_from).getTime() <= nowTime);
-      if (pastVersions.length > 0) {
-        currentVersion = pastVersions[pastVersions.length - 1];
-      } else {
-        currentVersion = versions[versions.length - 1];
-      }
-    }
-  }
+  const currentVersion = currentCostVersion(versions);
 
   if (currentVersion) {
     const cogsVal = currentVersion.landed_cogs !== null && currentVersion.landed_cogs !== undefined

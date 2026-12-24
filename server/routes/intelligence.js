@@ -904,7 +904,8 @@ router.get('/marketing', async (req, res) => {
       deliveredRevenue: hasDeliveredEconomics ? mkt.kpis.deliveredRevenue : null,
       deliveredRoas: hasDeliveredEconomics && advertising ? mkt.kpis.deliveredRoas : null,
       baseDeliveredRoas: hasDeliveredEconomics && advertising ? mkt.kpis.baseDeliveredRoas : null,
-      deliveryRate
+      deliveryRate,
+      projectedProfitAfterAds: commerce && advertising && logistics ? pnl.projected.portfolio.projectedCm3 : null
     };
 
     // Cross-channel Scaling Matrix
@@ -1237,23 +1238,17 @@ router.get('/product-360/:sku', async (req, res) => {
     const hasAdvertising = availability.advertising;
     const hasLogistics = availability.logistics;
     const population = fulfillment?.sources.some(source => source.available) ? fulfillment.sourcePopulation : null;
-    const placedGmv = hasCommerce ? commItem?.gmv ?? (prodItem.orders * (product?.cod_price || 0)) : null;
+    const placedGmv = hasCommerce ? commItem?.gmv ?? 0 : null;
     const codOrders = hasCommerce ? prodItem.codPlacedOrders ?? commItem?.codOrders ?? 0 : null;
     const prepOrders = hasCommerce ? prodItem.prepaidPlacedOrders ?? commItem?.prepOrders ?? 0 : null;
     const confirmedDeliveryRevenue = !prodItem.hasUnverifiedFulfillmentOutcome || prodItem.deliveredOrders > 0;
     const deliveredRevenue = hasCommerce && hasLogistics && confirmedDeliveryRevenue ? prodItem.deliveredRevenue : null;
-    const hasSettledProfit = hasCommerce && hasAdvertising && hasLogistics && !freightPending
+    const hasSettledProfit = hasCommerce && hasAdvertising && hasLogistics && !freightPending && !canonical.pnl.productAdvertisingIncomplete
       && !prodItem.hasUnverifiedFulfillmentOutcome && prodItem.isFinancialConfigured;
 
     const totalOrders = Math.max(1, prodItem.orders);
-    const codRatio = prodItem.orders > 0 ? (codOrders / totalOrders) : 0;
-    const prepRatio = prodItem.orders > 0 ? (prepOrders / totalOrders) : 0;
-    const codDelRev = deliveredRevenue == null ? null : fulfillment
-      ? prodItem.codDeliveredRevenue : Number((deliveredRevenue * codRatio).toFixed(2));
-    const prepDelRev = deliveredRevenue == null ? null : fulfillment
-      ? prodItem.prepaidDeliveredRevenue : Number((deliveredRevenue * prepRatio).toFixed(2));
-    const legacyShipping = !fulfillment && hasLogistics && !freightPending ? prodItem.shipping : null;
-    const legacyProfit = !fulfillment && hasSettledProfit ? prodItem.netPat : null;
+    const codDelRev = deliveredRevenue == null ? null : prodItem.codDeliveredRevenue ?? 0;
+    const prepDelRev = deliveredRevenue == null ? null : prodItem.prepaidDeliveredRevenue ?? 0;
     const prepPgFees = hasCommerce && prodItem.prepaidGatewayFeesKnown ? prodItem.pgFees : null;
     const closedOrders = (population?.deliveredOrders ?? 0) + (population?.returnedOrders ?? 0);
     const deliveryRate = fulfillment
@@ -1320,8 +1315,9 @@ router.get('/product-360/:sku', async (req, res) => {
             settled: {
               delRate: hasLogistics ? (fulfillment ? prodItem.cod?.observedDeliveryRate ?? null : prodItem.deliveryRate) : null,
               grossRevenue: codDelRev,
-              shipping: legacyShipping == null ? null : Number((legacyShipping * codRatio).toFixed(2)),
-              netPat: legacyProfit == null ? null : Number((legacyProfit * codRatio).toFixed(2))
+              // Costs are not recorded per payment mode, so a split would be a guess.
+              shipping: null,
+              netPat: null
             }
           },
           prepaid: {
@@ -1330,7 +1326,7 @@ router.get('/product-360/:sku', async (req, res) => {
               delRate: hasLogistics ? (fulfillment ? prodItem.prepaid?.observedDeliveryRate ?? null : prodItem.deliveryRate) : null,
               grossRevenue: prepDelRev,
               pgFees: prepPgFees,
-              netPat: legacyProfit == null ? null : Number((legacyProfit * prepRatio).toFixed(2))
+              netPat: null
             }
           }
         }

@@ -87,14 +87,14 @@ test('scoped projections distinguish a missing mode from a confirmed zero rate',
   ], []));
   const rates = reports.productMap.get('BAG');
 
-  assert.deepEqual(projectScopedDelivery({ rates, codGmv: 1000, codUnits: 2, prepaidUnits: 2, orders: 4 }), {
-    codRevenue: 0, deliveredUnits: 0, deliveredOrders: 0, rtoOrders: 4
+  assert.deepEqual(projectScopedDelivery({ rates, codGmv: 1000, codUnits: 2, orders: 4 }), {
+    codRevenue: 0, codDeliveredUnits: 0, deliveredOrders: 0, rtoOrders: 4
   });
-  assert.deepEqual(projectScopedDelivery({ rates: null, codGmv: 0, codUnits: 0, prepaidUnits: 0, orders: 0 }), {
-    codRevenue: 0, deliveredUnits: 0, deliveredOrders: 0, rtoOrders: 0
+  assert.deepEqual(projectScopedDelivery({ rates: null, codGmv: 0, codUnits: 0, orders: 0 }), {
+    codRevenue: 0, codDeliveredUnits: 0, deliveredOrders: 0, rtoOrders: 0
   });
-  assert.deepEqual(projectScopedDelivery({ rates: null, codGmv: 1000, codUnits: 2, prepaidUnits: 0, orders: 2 }), {
-    codRevenue: null, deliveredUnits: null, deliveredOrders: null, rtoOrders: null
+  assert.deepEqual(projectScopedDelivery({ rates: null, codGmv: 1000, codUnits: 2, orders: 2 }), {
+    codRevenue: null, codDeliveredUnits: null, deliveredOrders: null, rtoOrders: null
   });
 
   const verified = buildProviderDeliveryRates(reconcileFulfillmentActivity([
@@ -102,8 +102,8 @@ test('scoped projections distinguish a missing mode from a confirmed zero rate',
     shipment('cod-returned', 'lorrigo', 'FINAL_RTO', 'COD'),
     shipment('prepaid-delivered', 'lorrigo', 'DELIVERED', 'Prepaid')
   ], [])).productMap.get('BAG');
-  assert.deepEqual(projectScopedDelivery({ rates: verified, codGmv: 799.98, codUnits: 4, prepaidUnits: 2, orders: 6 }), {
-    codRevenue: 399.99, deliveredUnits: 4, deliveredOrders: 4, rtoOrders: 2
+  assert.deepEqual(projectScopedDelivery({ rates: verified, codGmv: 799.98, codUnits: 4, orders: 6 }), {
+    codRevenue: 399.99, codDeliveredUnits: 2, deliveredOrders: 4, rtoOrders: 2
   });
 });
 

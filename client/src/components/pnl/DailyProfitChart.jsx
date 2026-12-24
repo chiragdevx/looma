@@ -223,7 +223,7 @@ export default function DailyProfitChart({ productId }) {
               <CalendarDays className="h-4 w-4 text-emerald-500" />
               <h2 className="font-display text-sm font-extrabold tracking-tight text-[var(--text-primary)]">Daily Profit &amp; Loss</h2>
             </div>
-            <p className="mt-1 text-[11px] text-[var(--text-muted)]">Daily allocation for the selected range. Available totals reconcile to the selected period P&amp;L.</p>
+            <p className="mt-1 text-[11px] text-[var(--text-muted)]">Each day uses its own orders, ad spend and costs. The days add up to the period P&amp;L.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5">
@@ -316,7 +316,7 @@ export default function DailyProfitChart({ productId }) {
               </ResponsiveContainer>
             </div>
             <p className="mt-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
-              {report.notes?.allocation} {currentLedger === 'liveActuals' ? report.notes?.actualFreight : ''}
+              {report.notes?.calculation} {currentLedger === 'liveActuals' ? report.notes?.actualFreight : ''}
             </p>
 
             {summary && options.summaryStrip && (

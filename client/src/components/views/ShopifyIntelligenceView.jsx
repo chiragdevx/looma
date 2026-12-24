@@ -39,6 +39,7 @@ import { useSyncContext } from '../../context/SyncContext';
 import { api } from '../../utils/api';
 import AnalyticsCard from '../common/AnalyticsCard';
 import InfoTooltip from '../InfoTooltip';
+import DailyPaymentMixChart from '../commerce/DailyPaymentMixChart';
 
 /**
  * Requirement 4: Canonical Frontend Adapter for Sales Truth Intelligence
@@ -248,6 +249,11 @@ export default function ShopifyIntelligenceView({ activeProvider = 'Shopify' }) 
       codOrders += Number(p.codOrders ?? (pOrders * ((p.codRatio || 0) / 100)));
     }
 
+    // An order with two products appears in two rows, so the full list uses the store's own order count.
+    if (productRanking.length === normalized.products.length && normalized.orders > 0) {
+      orders = normalized.orders;
+      codOrders = normalized.codOrders;
+    }
     const aov = orders > 0 ? Math.round(revenue / orders) : 0;
     const codRatio = orders > 0 ? Number(((codOrders / orders) * 100).toFixed(1)) : 0;
 
@@ -539,7 +545,9 @@ export default function ShopifyIntelligenceView({ activeProvider = 'Shopify' }) 
           </div>
 
           <div className="h-[280px] w-full pt-2">
-            {salesTrend.length > 0 ? (
+            {salesTrend.length > 0 && metricTab === 'orders' ? (
+              <DailyPaymentMixChart salesTrend={salesTrend} />
+            ) : salesTrend.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={salesTrend} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
                   <defs>
@@ -559,7 +567,7 @@ export default function ShopifyIntelligenceView({ activeProvider = 'Shopify' }) 
                     tick={{ fontSize: 10, fill: 'var(--text-muted)' }} 
                     axisLine={false} 
                     tickLine={false}
-                    tickFormatter={(val) => metricTab === 'orders' ? val : `₹${(val >= 1000 ? (val / 1000).toFixed(0) + 'k' : val)}`}
+                    tickFormatter={(val) => `₹${(val >= 1000 ? (val / 1000).toFixed(0) + 'k' : val)}`}
                   />
                   <Tooltip
                     content={({ active, payload, label }) => {
@@ -587,7 +595,7 @@ export default function ShopifyIntelligenceView({ activeProvider = 'Shopify' }) 
                   />
                   <Area 
                     type="monotone" 
-                    dataKey={metricTab === 'revenue' ? 'revenue' : (metricTab === 'orders' ? 'orders' : 'aov')} 
+                    dataKey={metricTab === 'revenue' ? 'revenue' : 'aov'}
                     stroke="#10B981" 
                     strokeWidth={2.5} 
                     fillOpacity={1} 

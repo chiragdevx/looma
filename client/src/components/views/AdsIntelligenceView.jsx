@@ -46,6 +46,7 @@ import { useSyncContext } from '../../context/SyncContext';
 import { useNotification } from '../../context/NotificationContext';
 import { api } from '../../utils/api';
 import AnalyticsCard from '../common/AnalyticsCard';
+import { THRESHOLD_NOTES, adSpendOf, adThresholds, buildAdMetrics, rateAd } from '../../utils/adEconomics';
 import ScalingMatrix from '../common/ScalingMatrix';
 import CustomerJourneyFunnel from './CustomerJourneyFunnel';
 import MetricExplainerModal from './MetricExplainerModal';
@@ -54,6 +55,13 @@ import AdFormatBadge from '../common/AdFormatBadge';
 import AdStatusBadge from '../common/AdStatusBadge';
 import { InstagramLogo, FacebookLogo, ThreadsLogo, AppleLogo, AndroidLogo } from '../common/PlatformLogos';
 import InfoTooltip from '../InfoTooltip';
+
+function rateProduct(product, includeGst) {
+  const thresholds = adThresholds(product, includeGst);
+  const spend = adSpendOf(product, includeGst);
+  const roas = (includeGst ? product.roasWithGst : product.baseRoas) ?? null;
+  return { spend, roas, thresholds, ...rateAd({ roas, spend, purchases: product.purchases || 0 }, thresholds) };
+}
 
 export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
   const { filterParams, navigateToProduct360, navigateToAdCanvas, setActiveSection } = useGlobalFilters();
@@ -159,12 +167,13 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
   const deliveredRoas = includeGst ? kpis.deliveredRoas : kpis.baseDeliveredRoas;
   const placedRoas = includeGst ? kpis.placedRoas : kpis.basePlacedRoas;
   const calculatedCpp = includeGst ? kpis.calculatedCpp : kpis.baseCpp;
-  const currentCpc = includeGst ? kpis.cpc : kpis.baseCpc;
-  const placedGmv = Number(kpis.placedGmv || 0);
-  const shopifyOrders = Number(kpis.shopifyOrders || kpis.purchases || 0);
-  const calculatedAov = shopifyOrders > 0 ? Number((placedGmv / shopifyOrders).toFixed(2)) : 0;
-  const landingPageViews = Number(kpis.landingPageViews || data?.funnelJourney?.stages?.landingPageViews || 29852);
-  const visitorCvr = landingPageViews > 0 && shopifyOrders > 0 ? Number(((shopifyOrders / landingPageViews) * 100).toFixed(2)) : 3.3;
+  const shopifyOrders = kpis.shopifyOrders ?? null;
+  const calculatedAov = shopifyOrders > 0 && kpis.placedGmv != null ? kpis.placedGmv / shopifyOrders : null;
+  const landingPageViews = kpis.landingPageViews ?? data?.funnelJourney?.stages?.landingPageViews ?? null;
+  const visitorCvr = landingPageViews > 0 && shopifyOrders != null ? (shopifyOrders / landingPageViews) * 100 : null;
+  const metaCostPerPurchase = kpis.purchases > 0 ? currentTotalSpend / kpis.purchases : null;
+  const shown = (value, format) => value == null ? 'Not Available' : format(Number(value));
+  const rupees = value => `${value < 0 ? '−' : ''}₹${Math.abs(Math.round(value)).toLocaleString('en-IN')}`;
 
   // Unallocated spend notification
   useEffect(() => {
@@ -190,12 +199,10 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
     let list = conceptClusters;
     if (productFilterTier !== 'ALL') {
       list = list.filter(p => {
-        const r = includeGst ? (p.roasWithGst ?? p.baseRoas ?? 0) : (p.baseRoas ?? p.roasWithGst ?? 0);
-        const target = p.targetRoas || 2.65;
-        const be = p.breakEvenRoas || 1.85;
-        if (productFilterTier === 'ABOVE_TARGET') return r >= target;
-        if (productFilterTier === 'PROFITABLE') return r >= be && r < target;
-        if (productFilterTier === 'LOSS_MAKING') return r < be;
+        const { tier } = rateProduct(p, includeGst);
+        if (productFilterTier === 'ABOVE_TARGET') return tier === 'PROFITABLE';
+        if (productFilterTier === 'PROFITABLE') return tier === 'AVERAGE';
+        if (productFilterTier === 'LOSS_MAKING') return tier === 'LOSS_MAKING';
         if (productFilterTier === 'LOGISTICS_RISK') return p.driverDeliveryRate !== null && p.driverDeliveryRate < 70;
         return true;
       });
@@ -237,18 +244,15 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
     if (!Array.isArray(conceptClusters)) return items;
 
     conceptClusters.forEach((cluster) => {
-      const targetRoas = cluster.targetRoas || 2.65;
-      const breakEvenRoas = cluster.breakEvenRoas || 1.85;
+      const thresholds = adThresholds(cluster, includeGst);
+      const { target: targetRoas, breakEven: breakEvenRoas, status: thresholdStatus } = thresholds;
 
       const adsList = (cluster.ads && cluster.ads.length > 0 ? cluster.ads : cluster.variants || []).map((ad, idx) => {
         const adKey = ad.adKey || ad.adId || ad.id || `${cluster.conceptKey || cluster.driverSku}_ad_${idx}`;
         const adName = ad.adName ? String(ad.adName).trim() : (ad.adsetName ? String(ad.adsetName).trim() : 'Ad');
-        const spend = includeGst ? (ad.spendWithGst ?? (ad.baseSpend ? ad.baseSpend * 1.18 : 0)) : (ad.baseSpend ?? ad.spendWithGst ?? 0);
-        const estimatedGmv = ad.estimatedGmv ?? ad.estimatedCampaignGmv ?? 0;
-        const roas = spend > 0 && estimatedGmv > 0 ? Number((estimatedGmv / spend).toFixed(2)) : (includeGst ? ad.roasWithGst || 0 : ad.baseRoas || 0);
+        const { spend, estimatedSales: estimatedGmv, estimatedRoas: roas, costPerPurchase: cac } = buildAdMetrics(ad, { includeGst });
         const purchases = ad.purchases || 0;
-        const cac = purchases > 0 ? Number((spend / purchases).toFixed(2)) : null;
-        const roi = spend > 0 ? (purchases === 0 ? -100 : Number(((roas / breakEvenRoas - 1) * 100).toFixed(1))) : 0;
+        const { roi, tier } = rateAd({ roas, spend, purchases }, thresholds);
 
         return {
           ...ad,
@@ -262,6 +266,8 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
           estimatedGmv,
           roas,
           roi,
+          tier,
+          thresholdStatus,
           cac,
           ctr: ad.ctr || 0,
           videoViews: ad.videoViews || 0,
@@ -275,7 +281,7 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
           driverProductName: cluster.driverProductName || cluster.name || cluster.driverSku,
           driverProductImage: cluster.driverProductImage || '',
           driverDeliveryRate: cluster.driverDeliveryRate ?? cluster.deliveryRate ?? null,
-          aov: cluster.aov || 999,
+          aov: cluster.aov ?? null,
           parentProduct: cluster
         };
       });
@@ -289,17 +295,14 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
 
         const groupSpend = matchedAds.reduce((acc, a) => acc + (a.spend || 0), 0);
         const groupPurchases = matchedAds.reduce((acc, a) => acc + (a.purchases || 0), 0);
-        const groupGmv = matchedAds.reduce((acc, a) => acc + (a.estimatedGmv || 0), 0);
-        const groupRoas = groupSpend > 0 ? Number((groupGmv / groupSpend).toFixed(2)) : 0;
+        const groupGmv = matchedAds.some((a) => a.estimatedGmv == null) ? null : matchedAds.reduce((acc, a) => acc + a.estimatedGmv, 0);
+        const groupRoas = groupSpend > 0 && groupGmv != null ? Number((groupGmv / groupSpend).toFixed(2)) : null;
         const groupCac = groupPurchases > 0 ? Number((groupSpend / groupPurchases).toFixed(2)) : null;
-        const groupRoi = groupSpend > 0 ? (groupPurchases === 0 ? -100 : Number(((groupRoas / breakEvenRoas - 1) * 100).toFixed(1))) : 0;
+        const { roi: groupRoi, tier } = rateAd({ roas: groupRoas, spend: groupSpend, purchases: groupPurchases }, thresholds);
+        const groupClicks = matchedAds.reduce((acc, a) => acc + (a.clicks || 0), 0);
         const groupVideoViews = matchedAds.reduce((acc, a) => acc + (a.videoViews || 0), 0);
         const groupImpressions = matchedAds.reduce((acc, a) => acc + (a.impressions || 0), 0);
         const groupThumbstop = groupImpressions > 0 && groupVideoViews > 0 ? Number(((groupVideoViews / groupImpressions) * 100).toFixed(1)) : null;
-
-        let tier = 'AVERAGE';
-        if (groupRoas >= targetRoas) tier = 'PROFITABLE';
-        else if (groupRoas < breakEvenRoas) tier = 'LOSS_MAKING';
 
         items.push({
           id: `grp_${grp.id}`,
@@ -315,14 +318,15 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
           driverProductImage: cluster.driverProductImage || '',
           driverDeliveryRate: cluster.driverDeliveryRate ?? cluster.deliveryRate ?? null,
           deliveryRate: cluster.driverDeliveryRate ?? cluster.deliveryRate ?? null,
-          aov: cluster.aov || 999,
+          aov: cluster.aov ?? null,
+          thresholdStatus,
           spend: groupSpend,
           purchases: groupPurchases,
           estimatedGmv: groupGmv,
           roas: groupRoas,
           roi: groupRoi,
           cac: groupCac,
-          ctr: matchedAds[0]?.ctr || 0,
+          ctr: groupImpressions > 0 ? Number(((groupClicks / groupImpressions) * 100).toFixed(2)) : 0,
           videoViews: groupVideoViews,
           thumbstopRate: groupThumbstop,
           mediaType: matchedAds.some((a) => a.mediaType === 'VIDEO') ? 'VIDEO' : 'IMAGE',
@@ -339,13 +343,7 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
       adsList.forEach((a) => {
         if (groupedAdKeys.has(a.adKey)) return;
         if (a.spend <= 0 && a.purchases <= 0 && (!a.impressions || a.impressions < 10)) return;
-        let tier = 'AVERAGE';
-        if (a.roas >= targetRoas) tier = 'PROFITABLE';
-        else if (a.roas < breakEvenRoas) tier = 'LOSS_MAKING';
-        items.push({
-          ...a,
-          tier
-        });
+        items.push(a);
       });
     });
 
@@ -454,28 +452,28 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
             value={`₹${Math.round(currentTotalSpend).toLocaleString('en-IN')}`}
             subtitle={includeGst ? 'Statutory invoice cost' : 'Raw ledger base spend'}
             icon={DollarSign}
-            onClick={() => setSelectedMetricForExplainer('ad-spend')}
+            onClick={() => setSelectedMetricForExplainer('ad_spend')}
           />
           <AnalyticsCard
-            title="Blended Cash ROAS"
-            value={`${Number(placedRoas || 0).toFixed(2)}×`}
-            subtitle="Gross Placed GMV / Ad Spend"
+            title="Placed ROAS"
+            value={shown(placedRoas, value => `${value.toFixed(2)}×`)}
+            subtitle="All orders placed ÷ ad spend"
             icon={TrendingUp}
-            onClick={() => setSelectedMetricForExplainer('roas')}
+            onClick={() => setSelectedMetricForExplainer('placed_roas')}
           />
           <AnalyticsCard
-            title="Delivered Cash ROAS"
-            value={`${Number(deliveredRoas || 0).toFixed(2)}×`}
-            subtitle="Realized cash collected post-RTO"
+            title="Delivered ROAS"
+            value={shown(deliveredRoas, value => `${value.toFixed(2)}×`)}
+            subtitle="Delivered so far ÷ ad spend"
             icon={Target}
-            onClick={() => setSelectedMetricForExplainer('delivered-roas')}
+            onClick={() => setSelectedMetricForExplainer('delivered_roas')}
           />
           <AnalyticsCard
-            title="Meta Tracked ROAS"
-            value={`${Number(kpis.roas || 0).toFixed(2)}×`}
-            subtitle="Pixel attributed return"
+            title="Meta-Reported Purchases"
+            value={shown(kpis.purchases, value => value.toLocaleString('en-IN'))}
+            subtitle="Purchases Meta matched to ads"
             icon={Eye}
-            onClick={() => setSelectedMetricForExplainer('roas')}
+            onClick={() => setSelectedMetricForExplainer('meta_purchases')}
           />
         </div>
 
@@ -483,63 +481,64 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <AnalyticsCard
             title="Cost Per Purchase (CPP)"
-            value={calculatedCpp ? `₹${Math.round(calculatedCpp)}` : '—'}
-            subtitle="Blended ad cost per verified order"
+            value={shown(calculatedCpp, rupees)}
+            subtitle="Ad spend ÷ all orders placed"
             icon={MousePointerClick}
-            onClick={() => setSelectedMetricForExplainer('cpp')}
+            onClick={() => setSelectedMetricForExplainer('cpp_vs_aov')}
           />
           <AnalyticsCard
-            title="Platform CAC"
-            value={kpis.cac ? `₹${Math.round(kpis.cac)}` : '—'}
-            subtitle="Direct Meta Pixel acquisition cost"
+            title="Cost Per Meta Purchase"
+            value={shown(metaCostPerPurchase, rupees)}
+            subtitle="Ad spend ÷ Meta-reported purchases"
             icon={Target}
-            onClick={() => setSelectedMetricForExplainer('cpp')}
+            onClick={() => setSelectedMetricForExplainer('meta_purchases')}
           />
           <AnalyticsCard
-            title="Net Contribution Margin"
-            value={`₹${Math.round(placedGmv - currentTotalSpend).toLocaleString('en-IN')}`}
-            subtitle="Placed Revenue minus Ad Spend"
+            title="Projected Profit After Ads"
+            value={shown(kpis.projectedProfitAfterAds, rupees)}
+            subtitle="After product, courier and ad costs"
+            source="Projected P&L"
             icon={DollarSign}
-            onClick={() => setSelectedMetricForExplainer('ad-spend')}
+            onClick={() => setSelectedMetricForExplainer('profit_after_ads')}
           />
           <AnalyticsCard
             title="Average Order Value (AOV)"
-            value={`₹${Math.round(calculatedAov).toLocaleString('en-IN')}`}
+            value={shown(calculatedAov, rupees)}
             subtitle="Gross basket size"
             icon={ShoppingBag}
-            onClick={() => setSelectedMetricForExplainer('cpp')}
+            onClick={() => setSelectedMetricForExplainer('cpp_vs_aov')}
           />
         </div>
 
         {/* POD 3: Funnel & Conversion Health */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <AnalyticsCard
-            title="Verified Orders"
-            value={shopifyOrders.toLocaleString('en-IN')}
-            subtitle="Total customer checkout conversions"
+            title="Orders Placed"
+            value={shown(shopifyOrders, value => value.toLocaleString('en-IN'))}
+            subtitle="All store orders, not only from ads"
             icon={ShoppingBag}
-            onClick={() => setSelectedMetricForExplainer('cpp')}
+            onClick={() => setSelectedMetricForExplainer('cpp_vs_aov')}
           />
           <AnalyticsCard
-            title="Deliverability Rate"
-            value={`${Number(kpis.deliveryRate || 74.2).toFixed(1)}%`}
-            subtitle="Couriers delivered benchmark"
+            title="Delivery Rate"
+            value={shown(kpis.deliveryRate, value => `${value.toFixed(1)}%`)}
+            subtitle="Delivered ÷ delivered and returned"
             icon={CheckCircle2}
-            onClick={() => setSelectedMetricForExplainer('delivered-roas')}
+            onClick={() => setSelectedMetricForExplainer('delivery_rate')}
           />
           <AnalyticsCard
             title="Click-Through-Rate (CTR)"
-            value={`${Number(kpis.ctr || 1.82).toFixed(2)}%`}
-            subtitle="Link click efficiency"
+            value={shown(kpis.impressions > 0 ? kpis.ctr : null, value => `${value.toFixed(2)}%`)}
+            subtitle="All ad clicks ÷ impressions"
             icon={MousePointerClick}
-            onClick={() => setSelectedMetricForExplainer('cpm-ctr')}
+            onClick={() => setSelectedMetricForExplainer('cpm_ctr')}
           />
           <AnalyticsCard
             title="Website Visitor CVR"
-            value={`${visitorCvr.toFixed(2)}%`}
-            subtitle="Landing page sessions to orders"
+            value={shown(visitorCvr, value => `${value.toFixed(2)}%`)}
+            subtitle={landingPageViews == null ? 'Page visits are not collected yet' : 'Landing page visits to orders'}
             icon={Eye}
-            onClick={() => setSelectedMetricForExplainer('cvr')}
+            onClick={() => setSelectedMetricForExplainer('visitor_cvr')}
           />
         </div>
       </div>
@@ -632,16 +631,11 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredProducts.map((prod, idx) => {
-              const spend = includeGst ? (prod.spendWithGst ?? (prod.baseSpend ? prod.baseSpend * 1.18 : 0)) : (prod.baseSpend ?? prod.spendWithGst ?? 0);
-              const roasVal = includeGst ? (prod.roasWithGst ?? prod.baseRoas ?? 0) : (prod.baseRoas ?? prod.roasWithGst ?? 0);
-              const target = prod.targetRoas || 2.65;
-              const be = prod.breakEvenRoas || 1.85;
-              const isAboveTarget = roasVal >= target;
-              const isBelowBe = roasVal < be;
+              const { spend, roas: roasVal, tier, thresholds } = rateProduct(prod, includeGst);
+              const isAboveTarget = tier === 'PROFITABLE';
+              const isBelowBe = tier === 'LOSS_MAKING';
               const adsList = prod.ads && prod.ads.length > 0 ? prod.ads : prod.variants || [];
-              const bestCount = adsList.filter(a => (a.roasWithGst || a.roas || 0) >= target).length;
-              const lossCount = adsList.filter(a => (a.roasWithGst || a.roas || 0) < be && (a.spendWithGst || a.spend || 0) >= 300).length;
-              const avgCount = Math.max(0, adsList.length - bestCount - lossCount);
+              const bestCount = adsList.filter(a => a.performanceTier === 'BEST').length;
               const cpp = prod.purchases > 0 ? Number((spend / prod.purchases).toFixed(2)) : null;
 
               return (
@@ -706,9 +700,9 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
                           </span>
                         </div>
                         <div>
-                          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wide block">Est. Sales GMV</span>
+                          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wide block">Orders Value</span>
                           <div className="text-base sm:text-lg font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5 tracking-tight">
-                            ₹{Math.round(prod.estimatedGmv || (prod.purchases * (prod.aov || 999))).toLocaleString('en-IN')}
+                            {shown(prod.estimatedGmv, rupees)}
                           </div>
                           <span className="text-[9px] text-emerald-600/80 dark:text-emerald-400/80 font-mono font-bold block">
                             {prod.purchases || 0} Orders
@@ -722,9 +716,9 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
                           <div className={`text-lg sm:text-xl font-black font-mono mt-0.5 tracking-tight ${
                             isAboveTarget ? 'text-emerald-600 dark:text-emerald-400' : (isBelowBe ? 'text-rose-600 dark:text-rose-400' : 'text-purple-600 dark:text-purple-400')
                           }`}>
-                            {roasVal.toFixed(2)}×
+                            {shown(roasVal, value => `${value.toFixed(2)}×`)}
                           </div>
-                          <span className="text-[9px] font-mono text-[var(--text-muted)] block">Realized Return</span>
+                          <span className="text-[9px] font-mono text-[var(--text-muted)] block">All orders ÷ matched ads</span>
                         </div>
                         <div>
                           <span className="text-[10px] font-semibold text-[var(--text-muted)] uppercase tracking-wide block">Cost Per Order</span>
@@ -738,11 +732,11 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
                       <div className="pt-2 border-t border-[var(--border)]/60 flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
                         <div className="flex items-center gap-1">
                           <span>Break-Even:</span>
-                          <span className="font-bold text-[var(--text-primary)]">{be}×</span>
+                          <span className="font-bold text-[var(--text-primary)]">{thresholds.breakEven == null ? THRESHOLD_NOTES[thresholds.status] : `${thresholds.breakEven}×`}</span>
                         </div>
                         <div className="flex items-center gap-1">
                           <span>Target:</span>
-                          <span className="font-bold text-emerald-600 dark:text-emerald-400">{target}×</span>
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">{thresholds.target == null ? '—' : `${thresholds.target}×`}</span>
                         </div>
                       </div>
                     </div>
@@ -820,14 +814,15 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
                   <th className="py-3 px-2 text-right">Impressions</th>
                   <th className="py-3 px-2 text-right">Clicks</th>
                   <th className="py-3 px-2 text-right">CPC</th>
-                  <th className="py-3 px-2 text-right">Orders</th>
-                  <th className="py-3 px-3 text-right">ROAS</th>
+                  <th className="py-3 px-2 text-right">Purchases</th>
+                  <th className="py-3 px-3 text-right">Est. ROAS</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)] font-mono text-xs">
                 {paginatedCampaigns.map((c, idx) => {
-                  const cSpend = includeGst ? (c.spendWithGst || c.spend * 1.18) : c.spend;
-                  const cRoas = c.roas || 0;
+                  const cSpend = adSpendOf(c, includeGst);
+                  const cRoas = includeGst ? c.roasWithGst : c.baseRoas;
+                  const cCpc = includeGst ? c.cpcWithGst : c.baseCpc;
                   return (
                     <tr key={idx} className="hover:bg-[var(--hover)] transition-colors">
                       <td className="py-2.5 px-3 font-sans max-w-sm truncate font-medium text-[var(--text-primary)]">
@@ -846,13 +841,13 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
                         {Number(c.clicks || 0).toLocaleString('en-IN')}
                       </td>
                       <td className="py-2.5 px-2 text-right text-[var(--text-muted)]">
-                        {c.cpc ? `₹${Number(c.cpc).toFixed(2)}` : '—'}
+                        {cCpc ? `₹${Number(cCpc).toFixed(2)}` : '—'}
                       </td>
                       <td className="py-2.5 px-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
                         {c.purchases || 0}
                       </td>
                       <td className="py-2.5 px-3 text-right font-extrabold text-[var(--text-primary)]">
-                        {cRoas.toFixed(2)}×
+                        {cRoas == null ? '—' : `${cRoas.toFixed(2)}×`}
                       </td>
                     </tr>
                   );
@@ -893,7 +888,7 @@ export default function AdsIntelligenceView({ activeProvider = 'Meta Ads' }) {
         <MetricExplainerModal
           metricId={selectedMetricForExplainer}
           onClose={() => setSelectedMetricForExplainer(null)}
-          kpis={kpis}
+          kpis={{ ...kpis, landingPageViews }}
           includeGst={includeGst}
         />
       )}

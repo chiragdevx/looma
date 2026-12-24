@@ -435,12 +435,13 @@ export function buildFulfillmentIntelligence(records, commerceRows, filters) {
     const courier = shipment.courier || 'Unknown carrier';
     const carrierKey = token(courier).replace(/[^A-Z0-9]/g, '');
     if (!courierGroups.has(carrierKey)) {
-      courierGroups.set(carrierKey, { courier, shipments: 0, delivered: 0, finalRto: 0, activeNdr: 0, inTransit: 0, codShipments: 0, prepShipments: 0 });
+      courierGroups.set(carrierKey, { courier, shipments: 0, delivered: 0, activeRto: 0, finalRto: 0, activeNdr: 0, inTransit: 0, codShipments: 0, prepShipments: 0 });
     }
     const carrier = courierGroups.get(carrierKey);
     carrier.shipments++;
     if (shipment.status === 'DELIVERED') carrier.delivered++;
     if (shipment.status === 'FINAL_RTO') carrier.finalRto++;
+    if (shipment.status === 'ACTIVE_RTO') carrier.activeRto++;
     if (shipment.status === 'ACTIVE_NDR') carrier.activeNdr++;
     if (shipment.status === 'IN_TRANSIT') carrier.inTransit++;
     if (shipment.payment === 'COD') carrier.codShipments++;
@@ -453,11 +454,12 @@ export function buildFulfillmentIntelligence(records, commerceRows, filters) {
       if (hasProductFilter && key !== productFilter && !selectedProducts.has(key)) continue;
       seenProducts.add(key);
       if (!productGroups.has(key)) {
-        productGroups.set(key, { sku: product.sku, productName: product.name || productNames.get(key), shipments: 0, delivered: 0, inTransit: 0, freight: null });
+        productGroups.set(key, { sku: product.sku, productName: product.name || productNames.get(key), shipments: 0, delivered: 0, returned: 0, inTransit: 0, freight: null });
       }
       const entry = productGroups.get(key);
       entry.shipments++;
       if (shipment.status === 'DELIVERED') entry.delivered++;
+      if (['ACTIVE_RTO', 'FINAL_RTO'].includes(shipment.status)) entry.returned++;
       if (shipment.status === 'IN_TRANSIT') entry.inTransit++;
     }
   }
@@ -494,15 +496,17 @@ export function buildFulfillmentIntelligence(records, commerceRows, filters) {
     else if (row.status !== 'LOST') { day.inTransit++; day.open++; }
   }
   sourcePopulation.rtoOrders = sourcePopulation.activeRtoOrders + sourcePopulation.returnedOrders;
-  sourcePopulation.deliveryRate = rate(sourcePopulation.deliveredOrders, scopedOrders.length);
-  sourcePopulation.rtoRate = rate(sourcePopulation.rtoOrders, scopedOrders.length);
+  // One definition everywhere: delivered ÷ (delivered + returned or returning). Open orders have no outcome yet.
+  const settledOrders = sourcePopulation.deliveredOrders + sourcePopulation.rtoOrders;
+  sourcePopulation.deliveryRate = rate(sourcePopulation.deliveredOrders, settledOrders);
+  sourcePopulation.rtoRate = rate(sourcePopulation.rtoOrders, settledOrders);
   const statusDistribution = Object.values(stages).map(([key, name, color]) => ({
     name, color, count: sourcePopulation[key], percentage: rate(sourcePopulation[key], scopedOrders.length)
   }));
   const courierScorecard = [...courierGroups.values()].map(carrier => ({
     ...carrier,
-    deliveryRate: rate(carrier.delivered, carrier.delivered + carrier.finalRto),
-    rtoRate: rate(carrier.finalRto, carrier.delivered + carrier.finalRto),
+    deliveryRate: rate(carrier.delivered, carrier.delivered + carrier.activeRto + carrier.finalRto),
+    rtoRate: rate(carrier.activeRto + carrier.finalRto, carrier.delivered + carrier.activeRto + carrier.finalRto),
     codShare: rate(carrier.codShipments, carrier.codShipments + carrier.prepShipments),
     prepaidShare: rate(carrier.prepShipments, carrier.codShipments + carrier.prepShipments)
   }));
@@ -519,11 +523,11 @@ export function buildFulfillmentIntelligence(records, commerceRows, filters) {
       state, volume, gmv: !hasProductFilter && knownValues === volume ? orderValuePaise / 100 : null
     })).sort((a, b) => b.volume - a.volume || a.state.localeCompare(b.state)),
     cohorts: [...dates.values()].map(({ finalRto, ...day }) => ({
-      ...day, deliveryRate: rate(day.delivered, day.delivered + finalRto)
+      ...day, deliveryRate: rate(day.delivered, day.delivered + day.rto)
     })).sort((a, b) => b.date.localeCompare(a.date)),
     courierScorecard,
     productDelivery: [...productGroups.values()].map(product => ({
-      ...product, deliveryRate: rate(product.delivered, product.shipments)
+      ...product, deliveryRate: rate(product.delivered, product.delivered + product.returned)
     }))
   };
 }

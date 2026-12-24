@@ -1,5 +1,5 @@
 import { queryAllAsync } from '../db/database.js';
-import { resolveCostVersion, normalizeSku, getAllCostHistoryGrouped } from './costHistoryService.js';
+import { resolveCostVersion, normalizeSku, getAllCostHistoryGrouped, withCurrentCosts } from './costHistoryService.js';
 import { resolveInsightAttribution, deduplicateMetaInsights, getHourlyMetaSpend } from './metaAdsService.js';
 import { resolveCanonicalDateRange, getPreviousPeriodBounds } from '../utils/dateResolver.js';
 import { getShiprocketStoreScope, isShipmentInStoreScope } from './shiprocketDirectService.js';
@@ -34,8 +34,9 @@ import {
 import { calculateUniversalShiprocketCost } from './universalShiprocketBillingEngine.js';
 import { filterAndPostLiveActualsFreight, classifyShipmentOwnership, SHIPMENT_OWNERSHIP_STATUS } from './shiprocketOwnershipService.js';
 import { classifyShiprocketShipmentStatus, CANONICAL_SHIPMENT_STATUS } from './shiprocketClassifier.js';
-import { calculateProratedManualCost, manualCostProfitAmount } from '../domain/manualCostsContract.js';
+import { calculateProratedManualCost, manualCostProfitAmount, manualCostFromRow } from '../domain/manualCostsContract.js';
 import { MARKETING_CATEGORY, applyMarketingRules, resolveMarketingRules } from '../domain/marketingCostRules.js';
+import { resolveAdThresholds, resolveAdTier } from '../domain/adEconomics.js';
 import { applyPostedShipmentEntries, indexPostedShipmentEntries } from './shiprocketFreight.js';
 import { buildDailyPnl, createDailyBuckets } from '../domain/dailyPnl.js';
 
@@ -121,6 +122,55 @@ async function readReportCoverage(tenantId) {
   return Object.fromEntries(records.map(record => [record.provider, record]));
 }
 
+function dailyProduct(driver, key) {
+  if (!driver.products.has(key)) {
+    driver.products.set(key, {
+      units: 0, codSales: 0, codUnits: 0, codRefunds: 0, prepaidSales: 0, prepaidUnits: 0, prepaidRefunds: 0, returnedSales: 0, packaging: 0
+    });
+  }
+  return driver.products.get(key);
+}
+
+// Mirrors the period totals: a returned COD order loses its sale, and a refunded prepaid return gives its units back.
+function recordDailyReturn(driver, line, isPrepaid) {
+  const day = dailyProduct(driver, line.sSku);
+  if (!isPrepaid) {
+    day.returnedSales += line.ordGmv;
+    day.codRefunds -= line.lineRefund;
+  } else if (!keepsProductCost(isPrepaid, line)) day.prepaidUnits -= line.qty;
+}
+
+// A returned prepaid order is sent again, so its product cost stays unless the customer was fully refunded.
+function keepsProductCost(isPrepaid, { ordGmv, lineRefund }) {
+  return isPrepaid && !(ordGmv > 0 && lineRefund >= ordGmv - 0.01);
+}
+
+// Shopify's own test orders never reach this table, so only the exact tag "test" marks one here.
+function isCommercialOrder(order) {
+  const cancelled = Boolean(order.cancelled_at) || String(order.financial_status || '').toLowerCase() === 'voided'
+    || String(order.fulfillment_status || '').toLowerCase() === 'cancelled';
+  return !cancelled && !String(order.tags || '').toLowerCase().split(',').some(tag => tag.trim() === 'test');
+}
+
+// Catalog-wide ads are split equally across the active products sold in the whole period, so the share
+// must be measured before the product filter is applied.
+async function readGenericAdShare({ tenantId, cleanStart, cleanEnd, targetMode, products, targetKeys, financialKey, productLookupById }) {
+  const conditions = ['tenant_id = ?'];
+  const params = [tenantId];
+  if (cleanStart) { conditions.push('date >= ?'); params.push(cleanStart); }
+  if (cleanEnd) { conditions.push('date <= ?'); params.push(cleanEnd); }
+  if (targetMode) { conditions.push('UPPER(payment_gateway) = ?'); params.push(targetMode.toUpperCase()); }
+  const lines = await queryAllAsync(`SELECT sku, product_id, financial_status, fulfillment_status, cancelled_at, tags
+    FROM shopify_orders WHERE ${conditions.join(' AND ')}`, params);
+  const active = new Set(products.filter(product => !product.status || product.status === 'active').map(financialKey));
+  const sold = new Set(lines.filter(isCommercialOrder).map(line => {
+    const product = productLookupById.get(line.product_id);
+    return product && !normalizeSku(product.sku) ? financialKey(product) : normalizeSku(line.sku);
+  }).filter(key => active.has(key)));
+  const population = sold.size ? sold : active;
+  return [...targetKeys].some(key => population.has(key)) ? 1 / population.size : 0;
+}
+
 async function buildCanonicalIntelligenceData({
   tenantId, preset, startDate, endDate, includeToday, productId, paymentMode,
   fulfillmentProvider = 'all', includeHourlyMeta = true, includeFreshness = true, includeDailyPnl = false
@@ -138,8 +188,8 @@ async function buildCanonicalIntelligenceData({
   const dailyPnlDrivers = includeDailyPnl ? new Map(dailyPnlDates.map(date => [date, {
     date, placedGmv: 0, placedUnits: 0, placedOrders: new Set(), prepaidGmv: 0,
     deliveredRevenue: 0, rtoReversal: 0, refundReversal: 0, placedCogs: 0,
-    deliveredCogs: 0, rtoCogs: 0, metaSpend: 0, freightWeight: 0, freightBaseWeight: 0,
-    overheadWeight: 0
+    rtoCogs: 0, metaSpend: 0, freight: 0, freightBeforeGst: 0, overheads: 0,
+    orders: new Map(), products: new Map()
   }])) : null;
   const getDailyPnlDriver = date => dailyPnlDrivers?.get(String(date || '').slice(0, 10)) || null;
 
@@ -163,7 +213,7 @@ async function buildCanonicalIntelligenceData({
 
   // Execute all independent database reads in parallel
   const [
-    products,
+    storedProducts,
     costHistoryMap,
     legacyNdrStats,
     tenantFallbacks,
@@ -212,6 +262,7 @@ async function buildCanonicalIntelligenceData({
     }),
     readReportCoverage(cleanTenantId)
   ]);
+  const products = storedProducts.map(product => withCurrentCosts(product, costHistoryMap));
   const mixedSources = usesCombinedFinancialFulfillment(fulfillmentActivity);
   const completeSourceActivity = mixedSources && fulfillmentActivity.coverage.every(source => source.available);
   const [providerHistory, savedFeeRates] = await Promise.all([
@@ -279,30 +330,14 @@ async function buildCanonicalIntelligenceData({
   const portfolioOverheadsBreakdown = [];
   const skuManualOverheadsMap = new Map();
   const skuManualOverheadsBreakdown = new Map();
-  const selectedSkus = new Set(products.filter(product => targetSku && [
+  const selectedProducts = products.filter(product => targetSku && [
     product.id, product.sku, product.shopify_product_id, product.variant_id
-  ].some(value => String(value ?? '').trim().toUpperCase() === targetSku))
-    .map(product => normalizeSku(product.sku)));
+  ].some(value => String(value ?? '').trim().toUpperCase() === targetSku));
+  const selectedSkus = new Set(selectedProducts.map(product => normalizeSku(product.sku)));
   if (targetSku) selectedSkus.add(normalizeSku(targetSku));
 
   for (const mc of (rawManualCosts || [])) {
-    const entry = {
-      id: mc.id,
-      name: mc.name,
-      category: mc.category,
-      amount: Number(mc.amount || 0),
-      baseAmount: Number(mc.base_amount ?? mc.amount),
-      taxAmount: Number(mc.tax_amount || 0),
-      taxRate: Number(mc.tax_rate || 0),
-      itcEligible: Boolean(mc.itc_eligible),
-      isRecurring: Boolean(mc.is_recurring),
-      recurrenceFrequency: mc.recurrence_frequency || 'ONE_TIME',
-      effectiveFrom: mc.effective_from,
-      effectiveTo: mc.effective_to,
-      allocationType: mc.allocation_type || 'PORTFOLIO_OVERHEAD',
-      allocatedSku: mc.allocated_sku,
-      isActive: mc.is_active !== false
-    };
+    const entry = manualCostFromRow(mc);
     if (dailyPnlDrivers) {
       const productAllocated = ['PRODUCT_ALLOCATION', 'PRODUCT_DIRECT'].includes(entry.allocationType) && entry.allocatedSku;
       const costSku = productAllocated ? normalizeSku(entry.allocatedSku) : null;
@@ -311,7 +346,7 @@ async function buildCanonicalIntelligenceData({
         for (const date of dailyPnlDates) {
           const driver = getDailyPnlDriver(date);
           const proratedDay = calculateProratedManualCost(entry, date, date);
-          driver.overheadWeight += manualCostProfitAmount(proratedDay);
+          driver.overheads += manualCostProfitAmount(proratedDay);
         }
       }
     }
@@ -351,13 +386,7 @@ async function buildCanonicalIntelligenceData({
   portfolioOperatingItc = Number(portfolioOperatingItc.toFixed(2));
 
   // Filter out cancelled, voided, and test orders (commercial truth)
-  const validShopifyOrders = currentShopifyOrders.filter(ord => {
-    const fin = String(ord.financial_status || '').toLowerCase();
-    const ful = String(ord.fulfillment_status || '').toLowerCase();
-    const isCancelled = Boolean(ord.cancelled_at) || fin === 'voided' || ful === 'cancelled';
-    const isTest = String(ord.tags || '').toLowerCase().includes('test');
-    return !isCancelled && !isTest;
-  });
+  const validShopifyOrders = currentShopifyOrders.filter(isCommercialOrder);
 
   // ndrStats.activeRate is the canonical NDR recovery rate from historical Shiprocket data.
   // null means INSUFFICIENT_HISTORICAL_EVIDENCE. Never use static 20% default — use 0.0 conservative assumption.
@@ -492,7 +521,36 @@ async function buildCanonicalIntelligenceData({
   const dailyMetaMap = new Map();
   const validMetaInsights = deduplicateMetaInsights(currentMetaInsights);
 
+  // A product report carries only that product's matched ads, plus its equal share of catalog-wide ads.
+  const targetKeys = new Set(selectedProducts.map(financialKey));
+  if (targetSku) targetKeys.add(targetSku);
+  const genericAdShare = isAllProduct ? 1 : mixedSources ? 0
+    : await readGenericAdShare({ tenantId: cleanTenantId, cleanStart, cleanEnd, targetMode, products, targetKeys, financialKey, productLookupById });
+  let unmatchedProductAdSpend = 0;
+
   for (const ins of validMetaInsights) {
+    const attr = resolveInsightAttribution(ins, products);
+    const verifiedProduct = mixedSources ? productLookupById.get(ins.verified_product_id) : null;
+    const attributedKey = mixedSources ? (verifiedProduct ? financialKey(verifiedProduct) : null)
+      : (attr.matched && attr.sku ? attr.sku.toUpperCase() : null);
+    const isConflict = !mixedSources && attr.isConflict;
+    if (!isAllProduct && !targetKeys.has(attributedKey)) {
+      const base = Number(ins.spend_base) || 0;
+      if (attributedKey || isConflict) continue;
+      if (mixedSources) unmatchedProductAdSpend += base;
+      else if (genericAdShare > 0 && base > 0) {
+        const share = base * genericAdShare;
+        rawMetaBaseSpend += share;
+        unallocatedMetaBaseSpend += share;
+        const day = ins.date && (dailyMetaMap.get(ins.date) ?? { date: ins.date, baseSpend: 0, spend: 0, impressions: 0, clicks: 0, purchases: 0 });
+        if (day) {
+          day.baseSpend += share;
+          day.spend += Number((share * 1.18).toFixed(2));
+          dailyMetaMap.set(ins.date, day);
+        }
+      }
+      continue;
+    }
     const spend = Number(ins.spend_base) || 0;
     const impressions = Number(ins.impressions) || 0;
     const clicks = Number(ins.clicks) || 0;
@@ -526,10 +584,6 @@ async function buildCanonicalIntelligenceData({
       dm.purchases += purchases;
     }
 
-    const attr = resolveInsightAttribution(ins, products);
-    const verifiedProduct = mixedSources ? productLookupById.get(ins.verified_product_id) : null;
-    const attributedKey = mixedSources ? (verifiedProduct ? financialKey(verifiedProduct) : null)
-      : (attr.matched && attr.sku ? attr.sku.toUpperCase() : null);
     if (attributedKey) {
       attributedMetaBaseSpend += spend;
       const sSku = attributedKey;
@@ -542,7 +596,7 @@ async function buildCanonicalIntelligenceData({
       sEntry.impressions += impressions;
       sEntry.clicks += clicks;
       sEntry.purchases += purchases;
-    } else if (!mixedSources && attr.isConflict) {
+    } else if (isConflict) {
       conflictMetaBaseSpend += spend;
     } else {
       unallocatedMetaBaseSpend += spend;
@@ -565,9 +619,9 @@ async function buildCanonicalIntelligenceData({
         isTrueAd,
         lastActiveDate: ins.date || '',
         rawStatus: ins.status || ins.effective_status || null,
-        driverSku: attr.sku || (attr.isConflict ? 'CONFLICT' : 'UNALLOCATED'),
-        driverProduct: attr.productName || (attr.isConflict ? 'Multi-Product Conflict' : 'Catalogue / General Ads'),
-        attributionStatus: attr.matched ? 'MATCHED' : (attr.isConflict ? 'CONFLICT' : 'UNALLOCATED'),
+        driverSku: attributedKey || (isConflict ? 'CONFLICT' : 'UNALLOCATED'),
+        driverProduct: (mixedSources ? verifiedProduct?.name : attr.productName) || (isConflict ? 'Multi-Product Conflict' : 'Catalogue / General Ads'),
+        attributionStatus: attributedKey ? 'MATCHED' : (isConflict ? 'CONFLICT' : 'UNALLOCATED'),
         baseSpend: 0,
         impressions: 0,
         clicks: 0,
@@ -641,6 +695,7 @@ async function buildCanonicalIntelligenceData({
   let prepOrders = distinctPrepOrderIds.size;
   let codGmv = 0;
   let prepGmv = 0;
+  let prepaidRefunds = 0;
 
   const productCommerceMap = new Map();
   const dailyCommerceMap = new Map();
@@ -670,6 +725,7 @@ async function buildCanonicalIntelligenceData({
       codGmv += gmv;
     } else {
       prepGmv += gmv;
+      prepaidRefunds += Math.min(gmv, Math.max(0, Number(o.refunded_amount) || 0));
     }
 
     const skuKey = orderFinancialKey(o);
@@ -682,19 +738,17 @@ async function buildCanonicalIntelligenceData({
         productName: o.product_name || prodObj?.name || skuKey,
         imageUrl: img,
         productImageUrl: img,
-        orders: 0,
+        orderIds: new Set(),
+        codOrderIds: new Set(),
         units: 0,
-        gmv: 0,
-        codOrders: 0,
-        prepOrders: 0
+        gmv: 0
       });
     }
     const pc = productCommerceMap.get(skuKey);
-    pc.orders++;
+    pc.orderIds.add(rawOrderId);
     pc.units += qty;
     pc.gmv += gmv;
-    if (isCod) pc.codOrders++;
-    else pc.prepOrders++;
+    if (isCod) pc.codOrderIds.add(rawOrderId);
 
     const dateKey = o.date;
     if (!dailyCommerceMap.has(dateKey)) {
@@ -843,7 +897,7 @@ async function buildCanonicalIntelligenceData({
   }
 
   const liquidityRisk = {
-    prepaidCollected: Number(prepGmv.toFixed(2)),
+    prepaidCollected: Number((prepGmv - prepaidRefunds).toFixed(2)),
     codAtRisk: Number(codGmv.toFixed(2)),
     codOrders,
     prepOrders,
@@ -1048,7 +1102,8 @@ async function buildCanonicalIntelligenceData({
 
   const activelySoldEntries = activeFinancialEntries.filter(pf => (pf.shopifyOrders || 0) > 0);
 
-  const targetAllocEntries = activelySoldEntries.length > 0
+  const targetAllocEntries = !isAllProduct ? [...productFinancialMap].filter(([key]) => targetKeys.has(key)).map(([, pf]) => pf)
+    : activelySoldEntries.length > 0
     ? activelySoldEntries
     : (activeFinancialEntries.length > 0 ? activeFinancialEntries : Array.from(productFinancialMap.values()));
 
@@ -1149,8 +1204,11 @@ async function buildCanonicalIntelligenceData({
       const canonical = classifyShiprocketShipmentStatus(s.status, s.raw_status);
       if (canonical === CANONICAL_SHIPMENT_STATUS.DELIVERED) {
         isOrderDelivered = true;
-      } else if (canonical === CANONICAL_SHIPMENT_STATUS.FINAL_RTO || (s.status || '').toUpperCase().includes('RTO') || (s.raw_status || '').toUpperCase().includes('RTO') || (s.raw_status || '').toUpperCase().includes('RETURN')) {
+      } else if (canonical === CANONICAL_SHIPMENT_STATUS.FINAL_RTO) {
         isOrderRto = true;
+      } else if (canonical === CANONICAL_SHIPMENT_STATUS.ACTIVE_RTO) {
+        // The parcel is still coming back, so neither the sale nor the stock is reversed yet.
+        isOrderTransit = true;
       } else if (canonical === CANONICAL_SHIPMENT_STATUS.ACTIVE_NDR || (s.status || '').toUpperCase().includes('NDR') || (s.raw_status || '').toUpperCase().includes('UNDELIVERED')) {
         isOrderNdr = true;
       } else if (canonical === CANONICAL_SHIPMENT_STATUS.IN_TRANSIT || (s.status || '').toUpperCase().includes('TRANSIT') || (s.raw_status || '').toUpperCase().includes('TRANSIT') || (s.raw_status || '').toUpperCase().includes('SHIPPED') || (s.raw_status || '').toUpperCase().includes('OFD')) {
@@ -1231,6 +1289,21 @@ async function buildCanonicalIntelligenceData({
       if (isPrepaid) dailyDriver.prepaidGmv += orderTotalGmv;
       dailyDriver.refundReversal += orderTotalRefund;
       dailyDriver.placedCogs += orderTotalRecognizedCogs;
+      dailyDriver.orders.set(ordIdent, orderLines);
+      for (const line of lineDetails) {
+        const day = dailyProduct(dailyDriver, line.sSku);
+        day.units += line.qty;
+        day.packaging += line.lineRecognizedPackaging;
+        if (isPrepaid) {
+          day.prepaidSales += line.ordGmv;
+          day.prepaidUnits += line.qty;
+          day.prepaidRefunds += line.lineRefund;
+        } else {
+          day.codSales += line.ordGmv;
+          day.codUnits += line.qty;
+          day.codRefunds += line.lineRefund;
+        }
+      }
     }
 
     // Accumulate placed units, GMV, and payment mode totals per line/SKU
@@ -1311,10 +1384,7 @@ async function buildCanonicalIntelligenceData({
             deliveredUnitsCount += qty;
             grossDeliveredRevenue += realizedGmv;
             realizedCogs += lineRecognizedCogs;
-            if (dailyDriver) {
-              dailyDriver.deliveredRevenue += realizedGmv;
-              dailyDriver.deliveredCogs += lineRecognizedCogs;
-            }
+            if (dailyDriver) dailyDriver.deliveredRevenue += realizedGmv;
             verifiedDeliveredGmv += realizedGmv;
             if (isPrepaid) prepaidDeliveredGmv += realizedGmv;
             else deliveredCodGross += realizedGmv;
@@ -1338,11 +1408,12 @@ async function buildCanonicalIntelligenceData({
           case 'FINAL_RTO':
             if (!isPrepaid) codRtoGmv += ordGmv;
             if (dailyDriver) {
+              recordDailyReturn(dailyDriver, line, isPrepaid);
               if (!isPrepaid) {
                 dailyDriver.rtoReversal += ordGmv;
                 dailyDriver.refundReversal -= lineRefund;
               }
-              dailyDriver.rtoCogs += isLineCogsConfigured ? lineRecognizedCogs : 0;
+              if (isLineCogsConfigured && !keepsProductCost(isPrepaid, line)) dailyDriver.rtoCogs += lineRecognizedCogs;
             }
             if (pf) {
               pf.rtoOrders++;
@@ -1353,7 +1424,8 @@ async function buildCanonicalIntelligenceData({
                 // The COD RTO reversal already removes the full line value
                 pf.refundReversal -= lineRefund;
               }
-              if (isLineCogsConfigured) pf.rtoCogsReversal = (pf.rtoCogsReversal || 0) + lineRecognizedCogs;
+              if (isPrepaid && !keepsProductCost(isPrepaid, line)) pf.prepRefundedReturnUnits = (pf.prepRefundedReturnUnits || 0) + qty;
+              if (isLineCogsConfigured && !keepsProductCost(isPrepaid, line)) pf.rtoCogsReversal = (pf.rtoCogsReversal || 0) + lineRecognizedCogs;
             }
             break;
           case 'ACTIVE_NDR':
@@ -1421,10 +1493,7 @@ async function buildCanonicalIntelligenceData({
         deliveredUnitsCount += orderTotalQty;
         grossDeliveredRevenue += orderRealizedGmv;
         realizedCogs += orderTotalRecognizedCogs;
-        if (dailyDriver) {
-          dailyDriver.deliveredRevenue += orderRealizedGmv;
-          dailyDriver.deliveredCogs += orderTotalRecognizedCogs;
-        }
+        if (dailyDriver) dailyDriver.deliveredRevenue += orderRealizedGmv;
 
         if (isPrepaid) {
           prepaidDeliveredOrdersCount++;
@@ -1469,7 +1538,10 @@ async function buildCanonicalIntelligenceData({
             dailyDriver.rtoReversal += orderTotalGmv;
             dailyDriver.refundReversal -= orderTotalRefund;
           }
-          dailyDriver.rtoCogs += orderTotalRecognizedCogs;
+          for (const line of lineDetails) {
+            recordDailyReturn(dailyDriver, line, isPrepaid);
+            if (!keepsProductCost(isPrepaid, line)) dailyDriver.rtoCogs += line.lineRecognizedCogs;
+          }
         }
         for (const ld of lineDetails) {
           const pf = ld.pf;
@@ -1483,7 +1555,8 @@ async function buildCanonicalIntelligenceData({
               pf.rtoReturnsReversal = (pf.rtoReturnsReversal || 0) + ld.ordGmv;
               pf.refundReversal -= ld.lineRefund;
             }
-            if (ld.isLineCogsConfigured) {
+            if (isPrepaid && !keepsProductCost(isPrepaid, ld)) pf.prepRefundedReturnUnits = (pf.prepRefundedReturnUnits || 0) + ld.qty;
+            if (ld.isLineCogsConfigured && !keepsProductCost(isPrepaid, ld)) {
               pf.rtoCogsReversal = (pf.rtoCogsReversal || 0) + ld.lineRecognizedCogs;
             }
           }
@@ -1587,32 +1660,37 @@ async function buildCanonicalIntelligenceData({
     dispatchedShipments.push({ ...l, adjustmentFrom });
   }
 
-  // Find multi-item or missing SKU shipments whose orders may not be in validShopifyOrders (e.g. placed earlier)
-  const orderIdsNeedingLookup = [];
-  for (const s of dispatchedShipments) {
-    const sSku = String(s.sku || '').trim().toUpperCase();
-    if (!sSku || sSku === 'MULTI' || sSku === 'UNKNOWN') {
-      const cleanOid = String(s.order_id || s.channel_order_id || '').replace(/^#/, '');
-      if (cleanOid && !ordersById.has(cleanOid) && !ordersById.has('#' + cleanOid)) {
-        orderIdsNeedingLookup.push(cleanOid);
-      }
-    }
+  const parcelsPerOrder = new Map();
+  for (const shipment of allShiprocketLedgers) {
+    const orderId = String(shipment.order_id || shipment.channel_order_id || '').replace(/^#/, '');
+    if (!orderId || !shipment.awb_code) continue;
+    if (!parcelsPerOrder.has(orderId)) parcelsPerOrder.set(orderId, new Set());
+    parcelsPerOrder.get(orderId).add(String(shipment.awb_code));
   }
 
-  const externalOrderLinesMap = new Map();
-  if (orderIdsNeedingLookup.length > 0) {
-    const uniqueLookupIds = Array.from(new Set(orderIdsNeedingLookup));
-    const placeholders = uniqueLookupIds.map(() => '?').join(',');
-    const externalLines = await queryAllAsync(`
-      SELECT shopify_order_id, sku, product_name, quantity, total_gmv
-      FROM shopify_orders
-      WHERE tenant_id = ? AND (shopify_order_id IN (${placeholders}) OR ('#' || shopify_order_id) IN (${placeholders}))
-    `, [cleanTenantId, ...uniqueLookupIds, ...uniqueLookupIds]);
+  // Couriers record one SKU per parcel, so the full Shopify basket decides how a parcel's cost is shared.
+  const orderIdsNeedingLookup = [];
+  for (const s of dispatchedShipments) {
+    const cleanOid = String(s.order_id || s.channel_order_id || '').replace(/^#/, '');
+    if (cleanOid && (!isAllProduct || (!ordersById.has(cleanOid) && !ordersById.has('#' + cleanOid)))) orderIdsNeedingLookup.push(cleanOid);
+  }
+  // A product filter hides the other items in a basket, so read those orders in full.
+  if (!isAllProduct) orderIdsNeedingLookup.push(...[...ordersById.keys()].map(id => id.replace(/^#/, '')));
 
-    for (const el of externalLines) {
-      const cId = String(el.shopify_order_id).replace(/^#/, '');
-      if (!externalOrderLinesMap.has(cId)) externalOrderLinesMap.set(cId, []);
-      externalOrderLinesMap.get(cId).push(el);
+  const fullBaskets = new Map();
+  const uniqueLookupIds = [...new Set(orderIdsNeedingLookup)];
+  for (let index = 0; index < uniqueLookupIds.length; index += 1000) {
+    const batch = uniqueLookupIds.slice(index, index + 1000);
+    const placeholders = batch.map(() => '?').join(',');
+    const lines = await queryAllAsync(`
+      SELECT shopify_order_id, sku, product_id, quantity
+      FROM shopify_orders
+      WHERE tenant_id = ? AND (shopify_order_id IN (${placeholders}) OR shopify_order_id IN (${placeholders}))
+    `, [cleanTenantId, ...batch, ...batch.map(id => '#' + id)]);
+    for (const line of lines) {
+      const orderId = String(line.shopify_order_id).replace(/^#/, '');
+      if (!fullBaskets.has(orderId)) fullBaskets.set(orderId, []);
+      fullBaskets.get(orderId).push(line);
     }
   }
 
@@ -1624,34 +1702,24 @@ async function buildCanonicalIntelligenceData({
     const cleanOid = String(s.order_id || s.channel_order_id || '').replace(/^#/, '');
     const sSku = String(s.sku || '').trim().toUpperCase();
 
-    let assignedLines = [];
-    if (sSku && sSku !== 'MULTI' && sSku !== 'UNKNOWN') {
-      assignedLines = [{ sku: sSku, qty: 1 }];
-    } else {
-      const memoryLines = ordersById.get(cleanOid) || ordersById.get('#' + cleanOid);
-      if (memoryLines && memoryLines.length > 0) {
-        assignedLines = memoryLines.map(l => ({ sku: l.sku, qty: Math.max(1, parseInt(l.quantity, 10)) }));
-      } else {
-        const dbLines = externalOrderLinesMap.get(cleanOid);
-        if (dbLines && dbLines.length > 0) {
-          assignedLines = dbLines.map(l => ({ sku: l.sku, qty: Math.max(1, parseInt(l.quantity, 10)) }));
-        } else {
-          assignedLines = [{ sku: sSku || 'UNMAPPED', qty: 1 }];
-        }
-      }
-    }
+    const basket = fullBaskets.get(cleanOid) || ordersById.get(cleanOid) || ordersById.get('#' + cleanOid);
+    const hasParcelSku = sSku && sSku !== 'MULTI' && sSku !== 'UNKNOWN';
+    // When an order was split into parcels, the courier's SKU is the only evidence of what each one held.
+    const assignedLines = basket?.length && !(hasParcelSku && parcelsPerOrder.get(cleanOid)?.size > 1)
+      ? basket.map(line => ({ key: orderFinancialKey(line), qty: Math.max(1, parseInt(line.quantity, 10) || 1) }))
+      : [{ key: sSku || 'UNMAPPED', qty: 1 }];
 
     const orderTotalQty = assignedLines.reduce((sum, item) => sum + item.qty, 0);
 
     assignedLines.forEach(item => {
-      const normSku = String(item.sku || 'UNMAPPED').trim().toUpperCase();
-      if (targetSku && normSku !== targetSku) {
+      const normSku = item.key;
+      if (targetSku && !targetKeys.has(normSku)) {
         return; // Skip if filtered for a different SKU
       }
       const fraction = orderTotalQty > 0 ? (item.qty / orderTotalQty) : (1 / assignedLines.length);
       if (freightDriver) {
-        freightDriver.freightWeight += fraction * (cost.totalDeductions ?? 0);
-        freightDriver.freightBaseWeight += fraction * (cost.baseFreight ?? 0);
+        freightDriver.freight += fraction * (cost.totalDeductions ?? 0);
+        freightDriver.freightBeforeGst += fraction * (cost.baseFreight ?? 0);
       }
 
       shiprocketFreightIncomplete ||= cost.totalDeductions === null;
@@ -1777,15 +1845,22 @@ async function buildCanonicalIntelligenceData({
         return date >= providerHistory.startDate && date <= providerHistory.endDate
           && shipment.awb_code && shipment.total_deductions != null;
       }) : []), ...providerHistory.freightRows]
-    : allShiprocketLedgers;
+    : allShiprocketLedgers.map(shipment => {
+        const cost = getDynamicShipmentCosts(shipment);
+        return {
+          ...shipment, total_deductions: cost.totalDeductions, forward_freight: cost.forwardFreight, rto_freight: cost.rtoFreight,
+          cod_charges: cost.codCharges, weight_discrepancy: cost.weightDiscrepancy, gst_deducted: cost.gstDeducted
+        };
+      });
   const logisticsHierarchyIndex = buildLogisticsHierarchyIndex(historicalFreightRows);
   const tenantOverallLogistics = logisticsHierarchyIndex.get('__TENANT_OVERALL__');
-  const orderFreightProjection = mixedSources ? projectFreightByOrder({
+  // One charge per order, shared across its products by quantity.
+  const orderFreightProjection = projectFreightByOrder({
     selectedOrders: ordersById,
-    fullBasketRows: isAllProduct ? null : fulfillmentActivity.commerceRows,
+    fullBasketRows: isAllProduct ? null : mixedSources ? fulfillmentActivity.commerceRows : [...fullBaskets.values()].flat(),
     productKey: orderFinancialKey,
-    historicalRates: providerHistory?.historicalSamples ? logisticsHierarchyIndex : new Map()
-  }) : null;
+    historicalRates: !mixedSources || providerHistory?.historicalSamples ? logisticsHierarchyIndex : new Map()
+  });
   const hasTenantLogistics = Boolean(tenantOverallLogistics && tenantOverallLogistics.sampleSize > 0);
   const tenantOverallAvgCost = hasTenantLogistics ? tenantOverallLogistics.effectiveRate ?? null : null;
   const tenantOverallAvgForward = hasTenantLogistics ? tenantOverallLogistics.avgForwardFreight ?? null : null;
@@ -1800,7 +1875,7 @@ async function buildCanonicalIntelligenceData({
   const tenantOverallAvgCod = (tenantOverallLogistics?.totalCodCharges && tenantOverallLogistics.sampleSize > 0)
     ? Number((tenantOverallLogistics.totalCodCharges / tenantOverallLogistics.sampleSize).toFixed(2))
     : 0;
-  const skuProjectedLogisticsList = [];
+  const dailyRates = new Map();
 
   for (const [productKey, pf] of productFinancialMap) {
     // Magic Checkout fee = Total Placed GMV × configured checkout fee rate
@@ -1829,10 +1904,13 @@ async function buildCanonicalIntelligenceData({
     // Ex-GST profit on delivered sales: output GST and claimable input GST are pass-through,
     // so net GST payable is not deducted again.
     const settledCostsKnown = isFullyConfigured && feesKnown && !pf.hasMissingHistoricalCogs && settledPackaging != null;
-    const totalExp = settledCostsKnown
-      ? pf.realizedCogs + settledPackaging + pf.baseShippingFreight + pf.pgFees + pf.checkoutFees + pf.attributedMetaTotalSpend
+    const settledMarketing = applyMarketingRules(marketingRules, pf.deliveredRevenue || 0).total;
+    const assignedOverheads = skuManualOverheadsMap.get(normalizeSku(pf.sku)) || 0;
+    const totalExp = settledCostsKnown && settledMarketing != null
+      ? pf.realizedCogs + settledPackaging + (pf.shiprocketTaxIncomplete ? pf.shippingFreight : pf.baseShippingFreight)
+        + pf.pgFees + pf.checkoutFees + pf.attributedMetaTotalSpend + settledMarketing + assignedOverheads
       : null;
-    const netPat = settledCostsKnown ? Number(((baseNetRev || 0) - totalExp).toFixed(2)) : null;
+    const netPat = totalExp == null ? null : Number(((baseNetRev || 0) - totalExp).toFixed(2));
     const patMargin = (isFullyConfigured && pf.deliveredRevenue > 0 && netPat !== null) ? Number(((netPat / pf.deliveredRevenue) * 100).toFixed(1)) : null;
     const roi = (isFullyConfigured && totalExp > 0 && netPat !== null) ? Number(((netPat / totalExp) * 100).toFixed(1)) : null;
 
@@ -1962,17 +2040,16 @@ async function buildCanonicalIntelligenceData({
 
     // PROJECTED P&L PRODUCT ROW (Option 1: Cohort Maturity Threshold Model)
     // 1. COD Delivery Rate Resolution:
-    // If a product cohort is immature (< 10 terminal orders, or <= 20% rate while orders are active in transit),
-    // fall back to the mature benchmark rather than crashing to an artificial 0% delivery rate.
+    // The product's own COD rate needs at least 10 completed COD orders, first in this period, then all time.
+    // Only then does it fall back to the blended or workspace benchmark.
     const codFallbackRate = tenantFallbacks?.codFallback != null ? Number((tenantFallbacks.codFallback * 100).toFixed(1)) : null;
     const matureCodBenchmark = (canonicalBlendedRate !== null && canonicalBlendedRate > 20)
       ? canonicalBlendedRate
       : codFallbackRate;
 
-    const hasMatureCodHistory = (codMetrics?.lifetimeTerminalOrders >= 10 || codMetrics?.terminalClosedOrders >= 10) && (codMetrics?.canonicalDeliveryRate > 20);
-    const codRateToUse = hasMatureCodHistory
-      ? codMetrics.canonicalDeliveryRate
-      : matureCodBenchmark;
+    const matureRate = metrics => (metrics?.lifetimeTerminalOrders ?? metrics?.terminalClosedOrders ?? 0) >= 10
+      ? metrics.canonicalDeliveryRate : null;
+    const codRateToUse = matureRate(codMetrics) ?? matureRate(matureDeliveryMap.get(nSku)?.cod) ?? matureCodBenchmark;
 
     // 2. Prepaid Revenue Realization:
     // Prepaid orders have cash collected 100% upfront at checkout. Reshipped on RTO; genuine cancellations reflect in Shopify refunds.
@@ -1985,12 +2062,14 @@ async function buildCanonicalIntelligenceData({
     // Depends on delivery conversion; customer only pays upon delivery.
     const historicalRates = mixedSources ? historicalProviderRates(providerHistory, nSku) : null;
     const scopedProjection = mixedSources ? projectScopedDelivery({
-      rates: historicalRates, codGmv: pf.codPlacedGmv, codUnits: pf.codPlacedUnits,
-      prepaidUnits: pf.prepPlacedUnits, orders: pf.shopifyOrders
+      rates: historicalRates, codGmv: pf.codPlacedGmv, codUnits: pf.codPlacedUnits, orders: pf.shopifyOrders
     }) : null;
-    const expCodDeliveredRev = mixedSources ? scopedProjection.codRevenue : pf.codPlacedGmv > 0
-      ? (codRateToUse == null ? null : Number((pf.codPlacedGmv * (codRateToUse / 100)).toFixed(2)))
+    // Refunds recorded on COD orders that were not returned come off the amount expected to be collected.
+    const codRefunds = Math.max(0, pf.refundReversal - pf.prepRefunds);
+    const codCollections = mixedSources ? scopedProjection.codRevenue : pf.codPlacedGmv > 0
+      ? (codRateToUse == null ? null : pf.codPlacedGmv * (codRateToUse / 100))
       : 0;
+    const expCodDeliveredRev = codCollections == null ? null : Number(Math.max(0, codCollections - codRefunds).toFixed(2));
 
     const projDeliveredRevenue = expCodDeliveredRev == null ? null : (pf.placedGmv > 0)
       ? Number((expCodDeliveredRev + expPrepDeliveredRev).toFixed(2))
@@ -2003,15 +2082,16 @@ async function buildCanonicalIntelligenceData({
       : null;
     const projBaseNetRevenue = productGstAmount == null ? null : Number((projDeliveredRevenue - productGstAmount).toFixed(2));
 
-    const prepRateToUse = prepaidMetrics?.canonicalDeliveryRate ?? canonicalBlendedRate ?? null;
-    const expCodUnits = pf.codPlacedUnits === 0 ? 0 : codRateToUse == null ? null : pf.codPlacedUnits * (codRateToUse / 100);
-    const expPrepUnits = pf.prepPlacedUnits === 0 ? 0 : prepRateToUse == null ? null : pf.prepPlacedUnits * (prepRateToUse / 100);
-    const expDelUnits = mixedSources ? scopedProjection.deliveredUnits
-      : (expCodUnits == null || expPrepUnits == null ? null : Number((expCodUnits + expPrepUnits).toFixed(1)));
+    const expCodUnits = mixedSources ? scopedProjection.codDeliveredUnits
+      : pf.codPlacedUnits === 0 ? 0 : codRateToUse == null ? null : pf.codPlacedUnits * (codRateToUse / 100);
+    // Prepaid sales are kept in full because returned orders are sent again, so every prepaid unit is paid for.
+    const prepaidUnits = pf.prepPlacedUnits - (pf.prepRefundedReturnUnits || 0);
+    const chargedUnits = expCodUnits == null ? null : expCodUnits + prepaidUnits;
+    const expDelUnits = chargedUnits == null ? null : Number(chargedUnits.toFixed(1));
 
     const isCogsConfigured = pf.landedCogsUnit !== null && pf.landedCogsUnit !== undefined && !isNaN(Number(pf.landedCogsUnit));
     const projCogs = pf.placedUnits === 0 ? 0
-      : isCogsConfigured && expDelUnits != null ? Number((expDelUnits * Number(pf.landedCogsUnit)).toFixed(2))
+      : isCogsConfigured && chargedUnits != null ? Number((chargedUnits * Number(pf.landedCogsUnit)).toFixed(2))
       : null;
 
     const isPkgConfigured = pf.packagingCostUnit !== null && pf.packagingCostUnit !== undefined && !isNaN(Number(pf.packagingCostUnit));
@@ -2043,10 +2123,10 @@ async function buildCanonicalIntelligenceData({
       : tenantOverallAvgCod;
 
     const skuOrders = pf.shopifyOrders || 0;
-    const projShippingFreight = skuOrders === 0 ? 0 : mixedSources
-      ? orderFreightProjection.products.get(productKey) ?? null
-      : skuAvgShippingCost == null ? null : Number((skuOrders * skuAvgShippingCost).toFixed(2));
-    const projectComponent = amount => skuOrders === 0 ? 0 : mixedSources || amount == null ? null : Number((skuOrders * amount).toFixed(2));
+    const projShippingFreight = skuOrders === 0 ? 0 : orderFreightProjection.products.get(productKey) ?? null;
+    const projectComponent = amount => skuOrders === 0 ? 0
+      : mixedSources || amount == null || projShippingFreight == null || !(skuAvgShippingCost > 0) ? null
+      : Number((projShippingFreight * amount / skuAvgShippingCost).toFixed(2));
     const projForwardFreight = projectComponent(skuAvgForward);
     const projRtoFreight = projectComponent(skuAvgRto);
     const projCourierGst = projectComponent(skuAvgGst);
@@ -2071,6 +2151,16 @@ async function buildCanonicalIntelligenceData({
       : projCourierGst != null ? Number((projShippingFreight - projCourierGst).toFixed(2)) : projShippingFreight;
     const projLogisticsAndFees = [projShippingNetOfGst, projPgFees, projCheckoutFees].every(Number.isFinite)
       ? Number((projShippingNetOfGst + projPgFees + projCheckoutFees).toFixed(2)) : null;
+
+    if (dailyPnlDrivers) {
+      const codDeliveryPercent = mixedSources ? historicalRates?.cod?.canonicalDeliveryRate : codRateToUse;
+      dailyRates.set(productKey, {
+        codDelivery: codDeliveryPercent == null ? null : codDeliveryPercent / 100,
+        gst: isGstConfigured ? Number(pf.productGstSlab) : null, unitCogs: isCogsConfigured ? Number(pf.landedCogsUnit) : null,
+        unitPackaging: mixedSources || !isPkgConfigured ? null : Number(pf.packagingCostUnit),
+        gateway: forecastPgRate, checkout: forecastCheckoutRate, actualGateway: skuPgRate, actualCheckout: skuCheckoutRate
+      });
+    }
 
     const projCm2 = projCm1 !== null && projLogisticsAndFees !== null
       ? Number((projCm1 - projLogisticsAndFees).toFixed(2))
@@ -2412,7 +2502,8 @@ async function buildCanonicalIntelligenceData({
   // Ex-GST settled profit: output GST and claimable input GST are pass-through, so net GST payable
   // is not deducted again. Courier cost uses the verified ex-GST base when the split is known.
   const portfolioShippingCost = shiprocketTaxIncomplete ? portfolioShippingFreight : portfolioBaseShipping;
-  const portfolioCostInputs = [portfolioRealizedCogs, portfolioPackaging, portfolioShippingCost, portfolioPgFees, portfolioCheckoutFees];
+  const portfolioSettledMarketing = applyMarketingRules(marketingRules, portfolioDeliveredRevenue).total;
+  const portfolioCostInputs = [portfolioRealizedCogs, portfolioPackaging, portfolioShippingCost, portfolioPgFees, portfolioCheckoutFees, portfolioSettledMarketing];
   const portfolioTotalExpenses = portfolioCostInputs.every(value => value != null)
     ? portfolioCostInputs.reduce((sum, value) => sum + value, 0) + portfolioMetaTotalSpend + portfolioOperatingOverheads
     : null;
@@ -2526,12 +2617,9 @@ async function buildCanonicalIntelligenceData({
   const scopedShiprocketOrdersCount = activeOrderMap.size;
   const statusSumAssert = periodDelivered + periodInTransit + periodActiveNdr + periodAwaitingDispatch + periodActiveRto + periodReturned + periodCancelled + periodException + periodUnknown;
 
-  const periodDeliveryRate = scopedShiprocketOrdersCount > 0 
-    ? Number(((periodDelivered / scopedShiprocketOrdersCount) * 100).toFixed(1)) 
-    : 0;
-  const periodRtoRate = scopedShiprocketOrdersCount > 0 
-    ? Number(((periodRto / scopedShiprocketOrdersCount) * 100).toFixed(1)) 
-    : 0;
+  const settledPeriodOrders = periodDelivered + periodRto;
+  const periodDeliveryRate = settledPeriodOrders > 0 ? Number(((periodDelivered / settledPeriodOrders) * 100).toFixed(1)) : null;
+  const periodRtoRate = settledPeriodOrders > 0 ? Number(((periodRto / settledPeriodOrders) * 100).toFixed(1)) : null;
   const periodAvgFreightPerDelivered = scopedFreightIncomplete ? null : periodDelivered > 0
     ? Number((totalFreightScoped / periodDelivered).toFixed(2)) 
     : 0;
@@ -2621,6 +2709,7 @@ async function buildCanonicalIntelligenceData({
         courier: courierName,
         shipments: 0,
         delivered: 0,
+        activeRto: 0,
         finalRto: 0,
         activeNdr: 0,
         inTransit: 0,
@@ -2663,6 +2752,8 @@ async function buildCanonicalIntelligenceData({
       }
     } else if (stage === CANONICAL_SHIPMENT_STATUS.FINAL_RTO) {
       cStat.finalRto++;
+    } else if (stage === CANONICAL_SHIPMENT_STATUS.ACTIVE_RTO) {
+      cStat.activeRto++;
     } else if (stage === CANONICAL_SHIPMENT_STATUS.ACTIVE_NDR) {
       cStat.activeNdr++;
     } else if (stage === CANONICAL_SHIPMENT_STATUS.IN_TRANSIT) {
@@ -2672,9 +2763,9 @@ async function buildCanonicalIntelligenceData({
 
   const courierScorecard = Array.from(courierMap.values()).map(c => {
     const closed = c.delivered + c.finalRto;
-    const effective = closed + c.activeNdr;
-    const deliveryRate = effective > 0 ? Number((((c.delivered + (c.activeNdr * ndrAssumption)) / effective) * 100).toFixed(1)) : null;
-    const rtoRate = closed > 0 ? Number(((c.finalRto / closed) * 100).toFixed(1)) : null;
+    const settled = closed + c.activeRto;
+    const deliveryRate = settled > 0 ? Number(((c.delivered / settled) * 100).toFixed(1)) : null;
+    const rtoRate = settled > 0 ? Number((((c.activeRto + c.finalRto) / settled) * 100).toFixed(1)) : null;
     const avgFreight = !c.freightIncomplete && c.shipments > 0 ? Number((c.totalFreight / c.shipments).toFixed(2)) : null;
     const avgFreightPerDelivered = !c.freightIncomplete && c.delivered > 0
       ? Number((c.deliveredFreight / c.delivered).toFixed(2)) : null;
@@ -2697,6 +2788,7 @@ async function buildCanonicalIntelligenceData({
       courier: c.courier,
       shipments: c.shipments,
       delivered: c.delivered,
+      activeRto: c.activeRto,
       finalRto: c.finalRto,
       activeNdr: c.activeNdr,
       inTransit: c.inTransit,
@@ -2982,7 +3074,9 @@ async function buildCanonicalIntelligenceData({
       } : preDispatchLeakage,
       stateBreakdown,
       dayOfWeekDistribution,
-      productRanking: Array.from(productCommerceMap.values()).map(p => ({
+      productRanking: Array.from(productCommerceMap.values()).map(({ orderIds, codOrderIds, ...p }) => ({
+        ...p, orders: orderIds.size, codOrders: codOrderIds.size, prepOrders: orderIds.size - codOrderIds.size
+      })).map(p => ({
         ...p,
         revenue: Number(p.gmv.toFixed(2)),
         gmv: Number(p.gmv.toFixed(2)),
@@ -2997,6 +3091,7 @@ async function buildCanonicalIntelligenceData({
         gmv: Number((d.gmv || 0).toFixed(2)),
         orders: d.ordersSet ? d.ordersSet.size : (d.orders || 0),
         units: d.units,
+        aov: d.ordersSet?.size > 0 ? Number((d.gmv / d.ordersSet.size).toFixed(2)) : null,
         codOrders: d.codOrdersSet ? d.codOrdersSet.size : (d.codOrders || 0),
         prepaidOrders: d.prepOrdersSet ? d.prepOrdersSet.size : (d.prepaidOrders || 0),
         codGmv: Number((d.codGmv || 0).toFixed(2)),
@@ -3296,6 +3391,28 @@ async function buildCanonicalIntelligenceData({
         } catch (_) {}
       }
 
+      const projectedRowByKey = new Map(projectedProductLeaderboard.map(row => [financialKey({ id: row.productId, sku: row.sku }), row]));
+      const adThresholdsFor = key => {
+        if (key === 'UNALLOCATED' || key === 'CONFLICT') {
+          return resolveAdThresholds({
+            placedGmv: grossPlacedGmv, targetNetRoi,
+            projectedSales: projectedRevenueKnown ? portfolioProjectedDeliveredRev : null,
+            contributionBeforeAds: portfolioProjectedCm2 == null || portfolioProjectedMarketing.total == null
+              ? null : portfolioProjectedCm2 - portfolioProjectedMarketing.total
+          });
+        }
+        const row = projectedRowByKey.get(key);
+        return resolveAdThresholds({
+          placedGmv: row?.placedGmv, targetNetRoi, projectedSales: row?.projectedDeliveredRevenue,
+          contributionBeforeAds: row?.projectedCm2 == null || row.marketingCosts == null ? null : row.projectedCm2 - row.marketingCosts
+        });
+      };
+      const observedOrderValue = pf => pf?.shopifyOrders > 0 && pf.placedGmv > 0 ? pf.placedGmv / pf.shopifyOrders
+        : placedOrders > 0 && grossPlacedGmv > 0 ? grossPlacedGmv / placedOrders : null;
+      const estimateAdSales = (purchases, orderValue) => !purchases ? 0
+        : orderValue == null ? null : Number((purchases * orderValue).toFixed(2));
+      const adRoas = (sales, spend) => spend > 0 && sales != null ? Number((sales / spend).toFixed(2)) : null;
+
       // 3. Campaign Table & Variant Clustering Engine
       const enrichedCampaigns = Array.from(campaignGroupMap.values()).map(cg => {
         const baseSpend = Number(cg.baseSpend.toFixed(2));
@@ -3328,18 +3445,17 @@ async function buildCanonicalIntelligenceData({
         cg.deliveryStatus = deliveryStatus;
         cg.adStatus = deliveryStatus;
 
-        const sSku = cg.driverSku && cg.driverSku !== 'UNALLOCATED' && cg.driverSku !== 'CONFLICT'
-          ? cg.driverSku.toUpperCase()
-          : null;
-        const prodObj = sSku ? productLookupBySku.get(sSku) : null;
+        const sSku = cg.attributionStatus === 'MATCHED' ? cg.driverSku : null;
         const prodFinancial = sSku ? productFinancialMap.get(sSku) : null;
-        const driverDeliveryRate = prodFinancial?.deliveryRate ?? null;
-        const driverPlacedGmv = prodFinancial?.placedGmv || 0;
+        const prodObj = prodFinancial?.product ?? null;
+        const thresholds = adThresholdsFor(sSku ?? 'UNALLOCATED');
+        const driverDeliveryRate = projectedRowByKey.get(sSku)?.canonicalDeliveryRate ?? null;
 
-        const avgOrderPrice = prodObj?.price ? Number(prodObj.price) : (placedOrders > 0 ? Number((grossPlacedGmv / placedOrders).toFixed(2)) : 1000);
-        const estimatedCampaignGmv = purchases > 0 ? purchases * avgOrderPrice : (driverPlacedGmv > 0 && attributedMetaBaseSpend > 0 ? (baseSpend / attributedMetaBaseSpend) * driverPlacedGmv : 0);
-        const roasWithGst = spendWithGst > 0 && estimatedCampaignGmv > 0 ? Number((estimatedCampaignGmv / spendWithGst).toFixed(2)) : 0;
-        const baseRoas = baseSpend > 0 && estimatedCampaignGmv > 0 ? Number((estimatedCampaignGmv / baseSpend).toFixed(2)) : 0;
+        // Meta purchases carry no order value here, so sales are estimated from the observed average order.
+        const avgOrderPrice = observedOrderValue(prodFinancial);
+        const estimatedCampaignGmv = estimateAdSales(purchases, avgOrderPrice);
+        const roasWithGst = adRoas(estimatedCampaignGmv, spendWithGst);
+        const baseRoas = adRoas(estimatedCampaignGmv, baseSpend);
 
         // Real-World Performance Classification
         let status = 'TESTING';
@@ -3347,21 +3463,24 @@ async function buildCanonicalIntelligenceData({
         if (spendWithGst < 2500 && purchases < 3) {
           status = 'TESTING';
           statusReason = `Capital deployed ₹${spendWithGst.toLocaleString('en-IN')} is below maturity threshold (₹2,500).`;
-        } else if (roasWithGst >= 2.5 && (driverDeliveryRate === null || driverDeliveryRate >= 65)) {
+        } else if (purchases > 0 && thresholds.thresholdStatus !== 'READY' && thresholds.thresholdStatus !== 'NOT_PROFITABLE') {
+          status = 'NEEDS_DATA';
+          statusReason = 'Break-even needs orders and complete product costs for this period.';
+        } else if (thresholds.targetRoas != null && roasWithGst >= thresholds.targetRoas && (driverDeliveryRate === null || driverDeliveryRate >= 65)) {
           status = 'SCALE';
           statusReason = `High ad efficiency (${roasWithGst}× ROAS, ₹${cacWithGst || 0} CAC). Prime candidate for +15-20% budget scale.`;
-        } else if (roasWithGst >= 2.2 && driverDeliveryRate !== null && driverDeliveryRate < 65) {
+        } else if (thresholds.breakEvenRoas != null && roasWithGst >= thresholds.breakEvenRoas && driverDeliveryRate !== null && driverDeliveryRate < 65) {
           status = 'LOGISTICS_RISK';
           statusReason = `Strong conversion (${roasWithGst}× ROAS), but SKU delivery rate is low (${driverDeliveryRate}%). Restrict COD or verify pincodes.`;
         } else if (spendWithGst >= 3500 && (ctr < 1.0 || (cacWithGst && avgOrderPrice && cacWithGst > avgOrderPrice * 0.45))) {
           status = 'FATIGUE';
           statusReason = `Creative engagement is declining (CTR ${ctr}%, CPC ₹${cpcWithGst}). Refresh video hook or creative angles.`;
-        } else if (spendWithGst >= 3000 && (purchases === 0 || roasWithGst < 1.2)) {
+        } else if (purchases === 0 || thresholds.breakEvenRoas == null || roasWithGst < thresholds.breakEvenRoas) {
           status = 'KILL';
-          statusReason = `Negative ROI (Spend ₹${spendWithGst.toLocaleString('en-IN')}, ${purchases} purchases, ${roasWithGst}× ROAS). Pause to stop bleeding.`;
+          statusReason = `Below break-even (Spend ₹${spendWithGst.toLocaleString('en-IN')}, ${purchases} purchases, ${roasWithGst ?? 0}× estimated ROAS). Pause to stop bleeding.`;
         } else {
-          status = 'SCALE';
-          statusReason = `Profitable steady performance (${roasWithGst}× ROAS).`;
+          status = 'STEADY';
+          statusReason = `Above break-even (${roasWithGst}× estimated ROAS) but below target.`;
         }
 
         return {
@@ -3380,7 +3499,7 @@ async function buildCanonicalIntelligenceData({
           cac: cacWithGst,
           conceptFamily,
           variantTag,
-          estimatedCampaignGmv: Number(estimatedCampaignGmv.toFixed(2)),
+          estimatedCampaignGmv,
           roasWithGst,
           baseRoas,
           roas: roasWithGst,
@@ -3400,71 +3519,20 @@ async function buildCanonicalIntelligenceData({
 
       // Collect all actively advertised products for the selected timeframe
       for (const cg of campaignGroupMap.values()) {
-        const rawSku = cg.driverSku;
-        const sSku = rawSku && rawSku !== 'UNALLOCATED' && rawSku !== 'CONFLICT' ? String(rawSku).trim().toUpperCase() : 'UNALLOCATED';
-        
+        const sSku = cg.attributionStatus === 'MATCHED' ? cg.driverSku : 'UNALLOCATED';
+
         if (!productCardsMap.has(sSku)) {
-          const prodObj = sSku !== 'UNALLOCATED' ? productLookupBySku.get(sSku) : null;
-          const pf = sSku !== 'UNALLOCATED' ? productFinancialMap.get(sSku) : null;
-          
-          // Stable mature delivery rate and unit economics (date-invariant anchor)
-          const matureRate = matureDeliveryMap.get(sSku)?.canonicalDeliveryRate 
-            ?? (prodObj?.manual_delivery_rate != null ? parseFloat(prodObj.manual_delivery_rate) : (pf?.deliveryRate ?? 70.0));
-          const delRateFrac = Math.max(0.1, matureRate / 100);
-
-          // Selling price (AOV)
-          const aov = (prodObj?.price && Number(prodObj.price) > 0)
-            ? Number(prodObj.price)
-            : ((pf && pf.shopifyOrders > 0) ? (pf.placedGmv / pf.shopifyOrders) : (placedOrders > 0 ? (grossPlacedGmv / placedOrders) : 800));
-
-          // Costs from catalog / mature baseline (dynamic per-tenant, no hardcoded brand fallbacks)
-          const cogs = (prodObj?.landed_cogs != null && !isNaN(Number(prodObj.landed_cogs)))
-            ? Number(prodObj.landed_cogs)
-            : (pf?.landedCogsUnit != null ? pf.landedCogsUnit : 0);
-          const pkg = (prodObj?.packaging_cost != null && !isNaN(Number(prodObj.packaging_cost)))
-            ? Number(prodObj.packaging_cost)
-            : (pf?.packagingCostUnit != null ? pf.packagingCostUnit : 0);
-          const freightPerOrder = (pf?.projectedShippingPerOrder != null && pf.projectedShippingPerOrder > 0)
-            ? Number(pf.projectedShippingPerOrder)
-            : (universalShippingCost?.historicalAllInRate > 0
-                ? Number(universalShippingCost.historicalAllInRate)
-                : (tenantFinConfig.defaultShippingCost ?? 0));
-          const prepaidShare = (pf && pf.shopifyOrders > 0)
-            ? Math.max(0, Math.min(1, (pf.prepOrders || 0) / pf.shopifyOrders))
-            : 0.5;
-          const skuPgRate = prodObj?.pg_fee_rate ?? activePgFeeRate;
-          const skuCheckoutRate = prodObj?.magic_checkout_fee_rate ?? activeCheckoutFeeRate;
-          const pgFee = (aov * prepaidShare * skuPgRate) + (aov * skuCheckoutRate);
-          const gstSlab = (prodObj?.product_gst_slab != null && !isNaN(Number(prodObj.product_gst_slab)))
-            ? Number(prodObj.product_gst_slab)
-            : (tenantFinConfig.defaultGstSlab ?? 0);
-          const gstPerOrder = gstSlab > 0 ? Math.max(0, ((aov * delRateFrac) * gstSlab) / (1 + gstSlab)) : 0;
-
-          // Stable margin before ads
-          const marginBeforeAds = (aov * delRateFrac) - (cogs * delRateFrac) - pkg - freightPerOrder - pgFee - gstPerOrder;
-
-          let breakEvenRoas = 1.85;
-          let targetRoas = 2.65;
-
-          if (marginBeforeAds > 0) {
-            breakEvenRoas = Number((aov / marginBeforeAds).toFixed(2));
-            const targetProfitPerOrder = aov * delRateFrac * targetNetRoi;
-            const targetAllowableAdSpend = Math.max(1, marginBeforeAds - targetProfitPerOrder);
-            targetRoas = Number((aov / targetAllowableAdSpend).toFixed(2));
-          } else {
-            breakEvenRoas = 3.2;
-            targetRoas = 4.2;
-          }
+          const prodObj = productFinancialMap.get(sSku)?.product ?? null;
 
           productCardsMap.set(sSku, {
             conceptKey: sSku,
             conceptName: prodObj?.name || (sSku === 'UNALLOCATED' ? 'Catalogue / General Ads' : `Product ${sSku}`),
-            driverSku: sSku,
+            driverSku: prodObj ? prodObj.sku || prodObj.id : sSku,
             driverProductName: prodObj?.name || (sSku === 'UNALLOCATED' ? 'Catalogue / General Ads' : `Product ${sSku}`),
             driverProductImage: prodObj?.featured_image_url || prodObj?.image_url || null,
-            driverDeliveryRate: matureRate,
-            breakEvenRoas,
-            targetRoas,
+            driverDeliveryRate: matureDeliveryMap.get(sSku)?.canonicalDeliveryRate
+              ?? projectedRowByKey.get(sSku)?.canonicalDeliveryRate ?? null,
+            ...adThresholdsFor(sSku),
             targetRoiPct: Math.round(targetNetRoi * 100),
             baseSpend: 0,
             spendWithGst: 0,
@@ -3487,18 +3555,16 @@ async function buildCanonicalIntelligenceData({
       }
 
       const activeProductCards = Array.from(productCardsMap.values()).map(pCard => {
-        const sSku = pCard.driverSku;
-        const prodObj = sSku !== 'UNALLOCATED' ? productLookupBySku.get(sSku) : null;
-        const pf = sSku !== 'UNALLOCATED' ? productFinancialMap.get(sSku) : null;
+        const sSku = pCard.conceptKey;
+        const pf = productFinancialMap.get(sSku) ?? null;
 
         // Clean currency numbers
         pCard.baseSpend = Number(pCard.baseSpend.toFixed(2));
         pCard.spendWithGst = Number(pCard.spendWithGst.toFixed(2));
 
-        // Selling price
-        const aov = (prodObj?.price && Number(prodObj.price) > 0)
-          ? Number(prodObj.price)
-          : ((pf && pf.shopifyOrders > 0) ? (pf.placedGmv / pf.shopifyOrders) : 800);
+        const aov = observedOrderValue(pf);
+        pCard.aov = aov;
+        pCard.metaPurchases = pCard.purchases;
 
         // Sales GMV
         if (pf && pf.placedGmv > 0) {
@@ -3507,7 +3573,7 @@ async function buildCanonicalIntelligenceData({
             pCard.purchases = pf.shopifyOrders;
           }
         } else {
-          pCard.estimatedGmv = Number((pCard.purchases * aov).toFixed(2));
+          pCard.estimatedGmv = estimateAdSales(pCard.purchases, aov);
         }
 
         pCard.ctr = pCard.impressions > 0 ? Number(((pCard.clicks / pCard.impressions) * 100).toFixed(2)) : 0;
@@ -3515,8 +3581,8 @@ async function buildCanonicalIntelligenceData({
         pCard.baseCpc = pCard.clicks > 0 ? Number((pCard.baseSpend / pCard.clicks).toFixed(2)) : 0;
         pCard.cacWithGst = pCard.purchases > 0 ? Number((pCard.spendWithGst / pCard.purchases).toFixed(2)) : null;
         pCard.baseCac = pCard.purchases > 0 ? Number((pCard.baseSpend / pCard.purchases).toFixed(2)) : null;
-        pCard.roasWithGst = pCard.spendWithGst > 0 && pCard.estimatedGmv > 0 ? Number((pCard.estimatedGmv / pCard.spendWithGst).toFixed(2)) : 0;
-        pCard.baseRoas = pCard.baseSpend > 0 && pCard.estimatedGmv > 0 ? Number((pCard.estimatedGmv / pCard.baseSpend).toFixed(2)) : 0;
+        pCard.roasWithGst = adRoas(pCard.estimatedGmv, pCard.spendWithGst);
+        pCard.baseRoas = adRoas(pCard.estimatedGmv, pCard.baseSpend);
         pCard.thumbstopRate = pCard.impressions > 0 && pCard.videoViews > 0 ? Number(((pCard.videoViews / pCard.impressions) * 100).toFixed(1)) : null;
 
         // Build individual ads for this product: Keep each distinct ad instance separate by its unique adId / instance key
@@ -3564,32 +3630,23 @@ async function buildCanonicalIntelligenceData({
           ea.clicks += raw.clicks;
           ea.purchases += raw.purchases;
           ea.videoViews += (raw.videoViews || 0);
-          ea.estimatedGmv += (raw.purchases * aov);
         }
 
         const combinedAds = Array.from(individualAdMap.values()).map(ea => {
           ea.baseSpend = Number(ea.baseSpend.toFixed(2));
           ea.spendWithGst = Number(ea.spendWithGst.toFixed(2));
-          ea.estimatedGmv = Number(ea.estimatedGmv.toFixed(2));
-          ea.roasWithGst = ea.spendWithGst > 0 && ea.estimatedGmv > 0 ? Number((ea.estimatedGmv / ea.spendWithGst).toFixed(2)) : 0;
-          ea.baseRoas = ea.baseSpend > 0 && ea.estimatedGmv > 0 ? Number((ea.estimatedGmv / ea.baseSpend).toFixed(2)) : 0;
+          ea.estimatedGmv = estimateAdSales(ea.purchases, aov);
+          ea.roasWithGst = adRoas(ea.estimatedGmv, ea.spendWithGst);
+          ea.baseRoas = adRoas(ea.estimatedGmv, ea.baseSpend);
           ea.ctr = ea.impressions > 0 ? Number(((ea.clicks / ea.impressions) * 100).toFixed(2)) : 0;
           ea.cacWithGst = ea.purchases > 0 ? Number((ea.spendWithGst / ea.purchases).toFixed(2)) : null;
           ea.thumbstopRate = ea.impressions > 0 && ea.videoViews > 0 ? Number(((ea.videoViews / ea.impressions) * 100).toFixed(1)) : null;
 
-          let performanceTier = 'PROFITABLE';
-          let tierLabel = 'Profitable';
-          let tierColor = 'blue';
-
-          if (ea.roasWithGst >= pCard.targetRoas || (ea.purchases >= 2 && ea.roasWithGst >= pCard.breakEvenRoas * 1.25)) {
-            performanceTier = 'BEST';
-            tierLabel = 'Best Performing';
-            tierColor = 'emerald';
-          } else if ((ea.spendWithGst >= 400 && ea.purchases === 0) || (ea.spendWithGst >= 600 && ea.roasWithGst < pCard.breakEvenRoas)) {
-            performanceTier = 'LOSS_MAKING';
-            tierLabel = 'Loss Making';
-            tierColor = 'rose';
-          }
+          const performanceTier = resolveAdTier({ roas: ea.roasWithGst, spend: ea.spendWithGst, purchases: ea.purchases }, pCard);
+          const [tierLabel, tierColor] = {
+            BEST: ['Best Performing', 'emerald'], PROFITABLE: ['Profitable', 'blue'],
+            LOSS_MAKING: ['Loss Making', 'rose'], UNRATED: ['Not Rated Yet', 'zinc']
+          }[performanceTier];
 
           return {
             ...ea,
@@ -3600,10 +3657,11 @@ async function buildCanonicalIntelligenceData({
             tierLabel,
             tierColor,
             breakEvenRoas: pCard.breakEvenRoas,
-            targetRoas: pCard.targetRoas
+            targetRoas: pCard.targetRoas,
+            thresholdStatus: pCard.thresholdStatus
           };
         }).sort((a, b) => {
-          const score = tier => tier === 'BEST' ? 3 : (tier === 'PROFITABLE' ? 2 : 1);
+          const score = tier => ({ BEST: 3, PROFITABLE: 2, UNRATED: 1 })[tier] ?? 0;
           if (score(b.performanceTier) !== score(a.performanceTier)) {
             return score(b.performanceTier) - score(a.performanceTier);
           }
@@ -3622,16 +3680,20 @@ async function buildCanonicalIntelligenceData({
         // Product-level status verdict
         if (pCard.spendWithGst < 2500 && pCard.purchases < 3) {
           pCard.status = 'TESTING';
+        } else if (pCard.thresholdStatus === 'NOT_PROFITABLE') {
+          pCard.status = 'KILL';
+        } else if (pCard.thresholdStatus !== 'READY' || pCard.roasWithGst == null) {
+          pCard.status = 'NEEDS_DATA';
         } else if (pCard.roasWithGst >= pCard.breakEvenRoas && pCard.driverDeliveryRate !== null && pCard.driverDeliveryRate < 65) {
           pCard.status = 'LOGISTICS_RISK';
-        } else if (pCard.roasWithGst >= pCard.targetRoas) {
+        } else if (pCard.targetRoas != null && pCard.roasWithGst >= pCard.targetRoas) {
           pCard.status = 'SCALE';
         } else if (pCard.spendWithGst >= 4000 && pCard.roasWithGst < pCard.breakEvenRoas) {
           pCard.status = 'KILL';
         } else if (pCard.ctr < 1.1) {
           pCard.status = 'FATIGUE';
         } else {
-          pCard.status = 'SCALE';
+          pCard.status = 'STEADY';
         }
 
         return pCard;
@@ -4266,7 +4328,10 @@ async function buildCanonicalIntelligenceData({
   };
   if (unverifiedCommerceOutcomes.lines > 0) maskUnverifiedCommerceOutcomes(result);
   if (mixedSources) {
-    markUnsupportedPaymentAndAdvertising(result.pnl, unallocatedMetaBaseSpend + conflictMetaBaseSpend);
+    markUnsupportedPaymentAndAdvertising(result.pnl, isAllProduct ? unallocatedMetaBaseSpend + conflictMetaBaseSpend : unmatchedProductAdSpend);
+    if (!isAllProduct && unmatchedProductAdSpend > 0) {
+      for (const field of ['projectedCm3', 'projectedEbitda', 'projectedMargin', 'projectedRoi']) result.pnl.projected.portfolio[field] = null;
+    }
     const actualDiagnostics = describeCombinedActualFreight(connectedFulfillment, scopedFulfillment.packages, fulfillmentActivity.records);
     result.pnl.liveActuals.freightMetadata = actualDiagnostics.metadata;
     result.pnl.liveActuals.timeline = actualDiagnostics.timeline;
@@ -4300,16 +4365,47 @@ async function buildCanonicalIntelligenceData({
     maskUnverifiedFreightFinancials(result, actualFreightIncomplete, !projectedFreightKnown);
   }
   if (dailyPnlDrivers) {
+    const marketingPercent = marketingRules.rules.reduce((sum, rule) => sum + rule.ratePercent, 0) / 100;
+    const netFreightShare = portfolioProjectedShipping > 0 ? portfolioProjectedShippingNet / portfolioProjectedShipping : 1;
     const drivers = dailyPnlDates.map(date => {
       const driver = dailyPnlDrivers.get(date);
-      const placedOrdersForDay = driver.placedOrders.size;
-      const netSales = driver.placedGmv - driver.rtoReversal - driver.refundReversal;
+      const projected = { sales: 0, revenue: 0, cogs: 0, packaging: 0, fees: 0 };
+      const actual = { revenue: 0, packaging: 0, fees: 0 };
+      for (const [key, day] of driver.products) {
+        const rates = dailyRates.get(key) ?? {};
+        // An unknown rate gives NaN, which withholds that component for the day instead of counting it as zero.
+        const times = (amount, rate) => amount === 0 ? 0 : amount * (rate ?? NaN);
+        const beforeGst = amount => amount === 0 ? 0 : amount / (1 + (rates.gst ?? NaN));
+        const sales = times(day.codSales, rates.codDelivery) - day.codRefunds + day.prepaidSales - day.prepaidRefunds;
+        const placed = day.codSales + day.prepaidSales;
+        const netSales = placed - day.returnedSales - day.codRefunds - day.prepaidRefunds;
+        projected.sales += sales;
+        projected.revenue += beforeGst(sales);
+        projected.cogs += times(times(day.codUnits, rates.codDelivery) + day.prepaidUnits, rates.unitCogs);
+        projected.packaging += mixedSources ? day.packaging : times(day.units, rates.unitPackaging);
+        projected.fees += times(day.prepaidSales, rates.gateway) + times(placed, rates.checkout);
+        actual.revenue += beforeGst(netSales);
+        actual.packaging += day.packaging;
+        actual.fees += times(day.prepaidSales, rates.actualGateway) + times(placed, rates.actualCheckout);
+      }
+      const dayFreight = projectFreightByOrder({
+        selectedOrders: driver.orders,
+        fullBasketRows: isAllProduct ? null : mixedSources ? fulfillmentActivity.commerceRows : [...fullBaskets.values()].flat(),
+        productKey: orderFinancialKey,
+        historicalRates: !mixedSources || providerHistory?.historicalSamples ? logisticsHierarchyIndex : new Map()
+      }).total;
+      const shared = { adSpend: driver.metaSpend, overheads: driver.overheads };
       return {
-        ...driver,
-        placedOrders: placedOrdersForDay,
-        netSalesWeight: Math.max(0, netSales),
-        cogsWeight: Math.max(0, driver.placedCogs - driver.rtoCogs),
-        freightWeight: shiprocketTaxIncomplete ? driver.freightWeight : driver.freightBaseWeight
+        placedGmv: driver.placedGmv, deliveredRevenue: driver.deliveredRevenue, metaSpend: driver.metaSpend,
+        placedOrders: driver.placedOrders.size,
+        projected: {
+          ...projected, ...shared, freight: dayFreight == null ? NaN : dayFreight * netFreightShare, marketing: projected.sales * marketingPercent
+        },
+        liveActuals: {
+          ...actual, ...shared, sales: driver.placedGmv - driver.rtoReversal - driver.refundReversal,
+          cogs: driver.placedCogs - driver.rtoCogs, freight: shiprocketTaxIncomplete ? driver.freight : driver.freightBeforeGst,
+          marketing: driver.deliveredRevenue * marketingPercent
+        }
       };
     });
     const projectedPortfolio = result.pnl.projected.portfolio;
@@ -4318,7 +4414,8 @@ async function buildCanonicalIntelligenceData({
       ? null : Number((projectedPortfolio.projectedPgFees + projectedPortfolio.projectedCheckoutFees).toFixed(2));
     const actualFees = actualPortfolio.actualPgFees == null || actualPortfolio.actualCheckoutFees == null
       ? null : Number((actualPortfolio.actualPgFees + actualPortfolio.actualCheckoutFees).toFixed(2));
-    const commonUnavailable = !dataAvailability.commerce || !dataAvailability.advertising || !dataAvailability.logistics;
+    const productAdsUnmatched = !isAllProduct && result.pnl.productAdvertisingIncomplete === true;
+    const commonUnavailable = productAdsUnmatched || !dataAvailability.commerce || !dataAvailability.advertising || !dataAvailability.logistics;
     const projectedUnavailable = commonUnavailable || Object.values(result.pnl.projected.availability).some(value => value === false)
       || projectedPortfolio.projectedOutputGst == null || projectedPortfolio.marketingCosts == null;
     const actualUnavailable = commonUnavailable || actualFreightIncomplete || unverifiedCommerceOutcomes.lines > 0
@@ -4334,7 +4431,7 @@ async function buildCanonicalIntelligenceData({
         packaging: projectedPortfolio.projectedPackagingCost,
         freight: projectedPortfolio.projectedShippingNetOfGst,
         fees: projectedFees,
-        adSpend: projectedPortfolio.metaSpend,
+        adSpend: productAdsUnmatched ? null : projectedPortfolio.metaSpend,
         marketing: projectedPortfolio.marketingCosts,
         overheads: projectedPortfolio.operatingOverheads,
         profitWithoutFixed: projectedUnavailable ? null : projectedPortfolio.projectedCm3,
@@ -4347,7 +4444,7 @@ async function buildCanonicalIntelligenceData({
         packaging: actualPortfolio.grossPackagingActivity,
         freight: actualPortfolio.actualLogisticsNetOfGst,
         fees: actualFees,
-        adSpend: actualPortfolio.actualMetaSpend,
+        adSpend: productAdsUnmatched ? null : actualPortfolio.actualMetaSpend,
         marketing: actualPortfolio.marketingCosts,
         overheads: actualPortfolio.operatingOverheads,
         profitWithoutFixed: actualUnavailable ? null : actualPortfolio.cm3Activity,
@@ -4359,9 +4456,9 @@ async function buildCanonicalIntelligenceData({
       rows: daily.rows,
       totals: daily.totals,
       notes: {
-        allocation: 'This graph allocates selected-range P&L totals across calendar days; it is not a standalone settled daily ledger. Available components reconcile to the selected-period totals, and missing evidence remains unavailable.',
+        calculation: 'Each day uses that day’s own orders, products, ad spend and fixed costs, and the days add up to the period P&L. Delivery rates and courier averages come from the whole selected period.',
         actualFreight: mixedSources
-          ? 'Combined-provider freight without a verified billing date is allocated by order activity.'
+          ? 'Courier costs without a verified billing date cannot be placed on a day.'
           : 'Shiprocket freight follows dispatch date. Adjustments for earlier dispatches within this report window are assigned to the first day of the selected range.'
       }
     };

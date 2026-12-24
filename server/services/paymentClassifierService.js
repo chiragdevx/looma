@@ -135,7 +135,8 @@ export function classifyPaymentMode(order, tenantPaymentRule = DEFAULT_PAYMENT_R
   }
 
   // 2. Gateway string fallback if tags are absent (Never financial_status)
-  const gw = String(order.payment_gateway || order.gateway || '').toLowerCase().trim();
+  const gatewayNames = Array.isArray(order.payment_gateway_names) ? order.payment_gateway_names.join(' ') : '';
+  const gw = String(order.payment_gateway || order.gateway || gatewayNames).toLowerCase().trim();
   if (gw) {
     if (gw.includes('cod') || gw.includes('cash on delivery') || gw.includes('manual_cod')) {
       return 'COD';

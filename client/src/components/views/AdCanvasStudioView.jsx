@@ -35,6 +35,7 @@ import {
   GitFork
 } from 'lucide-react';
 import AdFlowchartIntelligence from './AdFlowchartIntelligence';
+import { buildAdMetrics, sumAds } from '../../utils/adEconomics';
 import AdFormatBadge from '../common/AdFormatBadge';
 import AdStatusBadge from '../common/AdStatusBadge';
 import { useGlobalFilters } from '../../context/GlobalFilterContext';
@@ -186,7 +187,7 @@ export default function AdCanvasStudioView() {
           adName: activeAd?.adName || activeAd?.name,
           sku: activeProduct?.driverSku || '',
           productName: activeProduct?.driverProductName || '',
-          productPrice: activeProduct?.aov || 999,
+          productPrice: activeProduct?.aov ?? '',
           productImage: activeProduct?.driverProductImage || ''
         });
         if (isCurrent) setCreativePreviewData(res);
@@ -282,10 +283,9 @@ export default function AdCanvasStudioView() {
     }
     if (modalAdFilter === 'ALL') return list;
     return list.filter(a => {
-      const tier = String(a.perfTier || a.tier || '').toUpperCase();
-      if (modalAdFilter === 'BEST') return tier === 'BEST' || tier === 'SCALING' || tier === 'PROFITABLE';
-      if (modalAdFilter === 'AVERAGE') return tier === 'AVERAGE' || tier === 'AVG' || tier === 'BREAKEVEN';
-      if (modalAdFilter === 'LOSS') return tier === 'LOSS' || tier === 'BLEEDING' || tier === 'CUT';
+      if (modalAdFilter === 'BEST') return a.performanceTier === 'BEST';
+      if (modalAdFilter === 'AVERAGE') return a.performanceTier === 'PROFITABLE';
+      if (modalAdFilter === 'LOSS') return a.performanceTier === 'LOSS_MAKING';
       return true;
     });
   }, [allProductAds, modalAdFilter, adSearchQuery]);
@@ -294,41 +294,13 @@ export default function AdCanvasStudioView() {
   const aggregatedProductAdData = useMemo(() => {
     if (!activeProduct) return null;
     const ads = activeProduct.ads || activeProduct.variants || [];
-    const baseSpend = ads.reduce((sum, a) => sum + Number(a.baseSpend || a.spend || 0), 0) || Number(activeProduct.baseSpend || activeProduct.spend || activeProduct.totalSpend || 0);
-    const spendWithGst = ads.reduce((sum, a) => sum + Number(a.spendWithGst || ((a.baseSpend || a.spend || 0) * 1.18)), 0) || Number(activeProduct.spendWithGst || (baseSpend * 1.18));
-    const impressions = ads.reduce((sum, a) => sum + Number(a.impressions || 0), 0) || Number(activeProduct.impressions || activeProduct.totalImpressions || 0);
-    const reach = ads.reduce((sum, a) => sum + Number(a.reach || 0), 0) || (impressions > 0 ? Math.round(impressions * 0.78) : 0);
-    const clicks = ads.reduce((sum, a) => sum + Number(a.clicks || 0), 0) || Number(activeProduct.clicks || activeProduct.totalClicks || 0);
-    const videoViews = ads.reduce((sum, a) => sum + Number(a.videoViews || 0), 0);
-    const purchases = ads.reduce((sum, a) => sum + Number(a.purchases || 0), 0) || Number(activeProduct.purchases || activeProduct.totalPurchases || 0);
-    const estimatedGmv = ads.reduce((sum, a) => sum + Number(a.estimatedGmv || a.gmv || 0), 0) || Number(activeProduct.estimatedGmv || activeProduct.gmv || (purchases * (activeProduct.aov || 999)));
-    const roas = baseSpend > 0 ? Number((estimatedGmv / baseSpend).toFixed(2)) : (activeProduct.roas || 0);
-    const cpm = impressions > 0 ? Number(((baseSpend / impressions) * 1000).toFixed(2)) : 0;
-    const ctr = impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0;
-    const cpc = clicks > 0 ? Number((baseSpend / clicks).toFixed(2)) : 0;
-    const cpp = purchases > 0 ? Number((baseSpend / purchases).toFixed(2)) : 0;
-
     return {
       id: `product-agg-${activeProduct.driverSku}`,
       adId: `product-agg-${activeProduct.driverSku}`,
       adName: `All Ads for ${activeProduct.driverProductName || activeProduct.driverSku}`,
       isProductAggregate: true,
       totalAdsCount: ads.length,
-      baseSpend,
-      spendWithGst,
-      spend: baseSpend,
-      impressions,
-      reach,
-      clicks,
-      videoViews,
-      purchases,
-      estimatedGmv,
-      gmv: estimatedGmv,
-      roas,
-      cpm,
-      ctr,
-      cpc,
-      cpp
+      ...sumAds(ads)
     };
   }, [activeProduct]);
 
@@ -565,10 +537,8 @@ export default function AdCanvasStudioView() {
                   const isExpanded = expandedGroupIds.has(grpId);
                   const grpAdKeys = new Set(grp.adKeys || grp.ad_keys || []);
                   const childAds = allProductAds.filter(a => grpAdKeys.has(String(a.id || a.adId || a.adName)));
-                  const grpSpend = childAds.reduce((s, a) => s + Number(a.baseSpend || a.spend || 0), 0);
-                  const grpOrders = childAds.reduce((s, a) => s + Number(a.purchases || 0), 0);
-                  const grpGmv = childAds.reduce((s, a) => s + Number(a.estimatedGmv || a.gmv || 0), 0);
-                  const grpRoas = grpSpend > 0 ? (grpGmv / grpSpend).toFixed(2) : '—';
+                  const { estimatedRoas } = buildAdMetrics(sumAds(childAds));
+                  const grpRoas = estimatedRoas == null ? '—' : estimatedRoas.toFixed(2);
 
                   return (
                     <div 
@@ -647,8 +617,8 @@ export default function AdCanvasStudioView() {
             {/* Ungrouped / All Filtered Ads */}
             {filteredProductAds.map(ad => {
               const isSelected = activeAd?.id === ad.id || activeAd?.adId === ad.adId;
-              const adSpend = ad.baseSpend || ad.spend || 0;
-              const roasVal = ad.roas ? Number(ad.roas).toFixed(2) : '—';
+              const adSpend = ad.spendWithGst ?? 0;
+              const roasVal = ad.roasWithGst == null ? '—' : ad.roasWithGst.toFixed(2);
 
               return (
                 <div
@@ -669,11 +639,11 @@ export default function AdCanvasStudioView() {
                       <AdFormatBadge format={ad.creativeType || ad.format} size="xs" />
                     </div>
                     <span className={`text-[10px] font-mono font-bold px-1.5 py-0.2 rounded ${
-                      Number(roasVal) >= (activeProduct.targetRoas || 2.5)
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                        : Number(roasVal) >= (activeProduct.breakEvenRoas || 1.8)
-                        ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                        : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                      {
+                        BEST: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+                        PROFITABLE: 'bg-blue-500/15 text-blue-600 dark:text-blue-400',
+                        LOSS_MAKING: 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                      }[ad.performanceTier] ?? 'bg-zinc-500/15 text-[var(--text-muted)]'
                     }`}>
                       {roasVal}×
                     </span>

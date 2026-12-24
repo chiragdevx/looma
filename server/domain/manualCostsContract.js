@@ -148,6 +148,30 @@ export function manualCostProfitAmount(prorated) {
   return Number((prorated.baseAmount + prorated.taxAmount - prorated.eligibleItc).toFixed(2));
 }
 
+// Both ends are included: the end is 23:59:59, so a single day is 1.
+const countDays = (start, end) => Math.floor((end.getTime() - start.getTime()) / 86400000) + 1;
+
+// Reads a manual_costs database row into the shape used by the calculations below.
+export function manualCostFromRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    amount: Number(row.amount || 0),
+    baseAmount: Number(row.base_amount ?? row.amount),
+    taxAmount: Number(row.tax_amount || 0),
+    taxRate: Number(row.tax_rate || 0),
+    itcEligible: Boolean(row.itc_eligible),
+    isRecurring: Boolean(row.is_recurring),
+    recurrenceFrequency: row.recurrence_frequency || 'ONE_TIME',
+    effectiveFrom: row.effective_from,
+    effectiveTo: row.effective_to,
+    allocationType: row.allocation_type || 'PORTFOLIO_OVERHEAD',
+    allocatedSku: row.allocated_sku,
+    isActive: row.is_active !== false && row.is_active !== 0
+  };
+}
+
 /**
  * Computes the calendar-aware prorated cost for a specific date window.
  * - Full calendar months within the window equal exactly 100% of the monthly amount.
@@ -172,7 +196,7 @@ export function calculateProratedManualCost(entry, windowStart, windowEnd) {
     return { baseAmount: 0, taxAmount: 0, totalAmount: 0, eligibleItc: 0, proratedDays: 0 };
   }
 
-  const overlapDays = Math.max(0, Math.round((overlapEnd.getTime() - overlapStart.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+  const overlapDays = countDays(overlapStart, overlapEnd);
 
   // 1. ONE_TIME: Falls within window
   if (!entry.isRecurring || entry.recurrenceFrequency === RECURRENCE_FREQUENCY.ONE_TIME) {
@@ -202,7 +226,7 @@ export function calculateProratedManualCost(entry, windowStart, windowEnd) {
     monthlyTaxRate = entry.taxAmount / 12.0;
     monthlyTotalRate = entry.amount / 12.0;
   } else if (entry.recurrenceFrequency === RECURRENCE_FREQUENCY.CUSTOM) {
-    const totalCustomDays = Math.max(1, Math.round((eTo.getTime() - eFrom.getTime()) / (1000 * 60 * 60 * 24)));
+    const totalCustomDays = countDays(eFrom, eTo);
     const factor = Math.min(1.0, overlapDays / totalCustomDays);
     const proratedBase = Number((entry.baseAmount * factor).toFixed(2));
     const proratedTax = Number((entry.taxAmount * factor).toFixed(2));

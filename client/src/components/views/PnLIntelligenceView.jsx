@@ -40,7 +40,7 @@ const lorrigoInvoiceCategories = [
  * while powered by CFO-grade dual-ledger financial truth under the hood.
  */
 export default function PnLIntelligenceView({ onOpenSettingsModal }) {
-  const { filterParams: globalFilters, activeSection, setActiveSection } = useGlobalFilters();
+  const { filterParams: globalFilters, activeSection, setActiveSection, setSelectedSku } = useGlobalFilters();
   const { preset, startDate, endDate, includeToday, productId, channel } = globalFilters;
   const filterParams = useMemo(() => ({ preset, startDate, endDate, includeToday, productId, channel }),
     [preset, startDate, endDate, includeToday, productId, channel]);
@@ -147,7 +147,8 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
   const isProjected = financialView === 'PROJECTED';
   const availability = pnlData?.dataAvailability;
   const salesUnavailable = !pnlData || availability?.commerce === false;
-  const adsUnavailable = !pnlData || availability?.advertising === false;
+  const productAdsUnmatched = Boolean(productId && pnlData?.productAdvertisingIncomplete);
+  const adsUnavailable = !pnlData || availability?.advertising === false || productAdsUnmatched;
   const fulfillmentCostsPending = pnlData?.fulfillment?.hasUnverifiedCosts === true;
   const actualFreightPending = availability?.actualFreight === false;
   const projectionAvailability = isProjected ? pnlData?.projected?.availability : null;
@@ -287,8 +288,9 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         ? (activePortfolio.liveOperatingEbitda ?? activePortfolio.ebitda ?? null)
         : (activePortfolio.cm3Activity ?? activePortfolio.cm3 ?? null));
 
-  const salesForMargin = isProjected ? deliveredRevenue : placedGmv;
-  const margin = netProfit != null && salesForMargin > 0 ? Number(((netProfit / salesForMargin) * 100).toFixed(1)) : null;
+  // One basis for every percentage on this page: sales after returns and refunds, including GST
+  const netSales = isProjected ? deliveredRevenue : activePortfolio.netSalesActivity ?? null;
+  const margin = netProfit != null && netSales > 0 ? Number(((netProfit / netSales) * 100).toFixed(1)) : null;
 
   const gstCourierCredit = shippingUnavailable || (!isProjected && pnlData?.liveActuals?.freightMetadata?.taxEvidenceIncomplete)
     ? null : hasLorrigo && isProjected ? activePortfolio.expectedFreightMetadata?.courierGst ?? null
@@ -469,6 +471,16 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
         </div>
       )}
 
+      {productId && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-[var(--text-primary)]">
+          <span>
+            Showing one product only: <strong>{activeProducts.find(p => [p.sku, p.productId].includes(productId))?.productName ?? productId}</strong>
+            {productAdsUnmatched && '. Its profit is unavailable because some ad spend is not matched to any product.'}
+          </span>
+          <button type="button" onClick={() => setSelectedSku('ALL')} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold transition-transform duration-100 ease-out active:scale-[0.98]">Show all products</button>
+        </div>
+      )}
+
       {isLoading && !pnlData ? (
         <p role="status" className="text-sm text-[var(--text-secondary)]">Loading financial data…</p>
       ) : <>
@@ -487,6 +499,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
       {/* 2. THE 3 GOLDEN NUMBERS (Sales, Costs, Profit) */}
       <SimpleHeroCards
         deliveredRevenue={deliveredRevenue}
+        netSales={netSales}
         netBaseRevenue={unverifiedOutcomeLines > 0 ? null : netBaseRevenue}
         placedGmv={placedGmv}
         inTransitGmv={inTransitGmv}
@@ -526,7 +539,7 @@ export default function PnLIntelligenceView({ onOpenSettingsModal }) {
 
       {/* 3. ACTUAL COST & PROFIT BREAKDOWN (Dynamic Pie Chart with Percentage/Value Toggle) */}
       <SimpleProfitBar
-        revenue={(isProjected ? deliveredRevenueUnavailable : salesUnavailable) ? null : isProjected ? deliveredRevenue : placedGmv}
+        revenue={(isProjected ? deliveredRevenueUnavailable : salesUnavailable) ? null : netSales}
         cogs={cogsUnavailable ? null : cogs}
         packaging={packagingUnavailable ? null : packaging}
         shipping={shippingUnavailable ? null : shipping}

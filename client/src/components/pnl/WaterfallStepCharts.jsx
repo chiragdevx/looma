@@ -407,12 +407,14 @@ export function Step5DirectMarginChart({ isProjected, data = {} }) {
  * STEP 6: Facebook & Instagram Marketing Ad Spend vs Profit Chart
  */
 export function Step6MarketingChart({ isProjected, data = {} }) {
-  const { directProfit, adSpend, metaBaseSpend, metaGst, roas } = data;
+  const { directProfit, adSpend, metaBaseSpend, metaGst, roas, sales, marketingCosts } = data;
   const profitAfterAds = data.cm3;
   if ([directProfit, adSpend, profitAfterAds].some(amount => amount == null)) {
     return <p className="text-sm text-[var(--text-muted)]">Not Available</p>;
   }
-  const breakevenRoas = directProfit > 0 && data.deliveredRevenue > 0 ? Number((data.deliveredRevenue / directProfit).toFixed(2)) : 0;
+  // Commissions grow with sales, so they come off before working out how much is left for ads.
+  const leftForAds = marketingCosts == null ? null : directProfit - marketingCosts;
+  const breakevenRoas = leftForAds > 0 && sales > 0 ? Number((sales / leftForAds).toFixed(2)) : null;
 
   const compareData = [
     { name: 'Direct Profit (Before Ads)', value: directProfit, fill: directProfit >= 0 ? '#10B981' : '#EF4444' },
@@ -421,6 +423,7 @@ export function Step6MarketingChart({ isProjected, data = {} }) {
       value: adSpend, 
       fill: '#8B5CF6'
     },
+    ...(marketingCosts > 0 ? [{ name: 'Other Marketing Costs', value: marketingCosts, fill: '#D946EF' }] : []),
     { name: 'Profit / Loss Left', value: profitAfterAds, fill: profitAfterAds >= 0 ? '#10B981' : '#EF4444' }
   ];
 
@@ -440,10 +443,10 @@ export function Step6MarketingChart({ isProjected, data = {} }) {
         </div>
         <div className="flex items-center gap-2">
           <div className="px-3 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-right">
-            <span className="text-[10px] text-[var(--text-muted)] block">Delivered ROAS</span>
+            <span className="text-[10px] text-[var(--text-muted)] block">{isProjected ? 'Projected ROAS' : 'Net Sales ROAS'}</span>
             <span className="text-xs font-mono font-extrabold text-[var(--text-primary)]">{roas == null ? 'Not Available' : `${roas}x`}</span>
           </div>
-          {breakevenRoas > 0 && (
+          {breakevenRoas != null && (
             <div className="px-3 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-right">
               <span className="text-[10px] text-[var(--text-muted)] block">Breakeven ROAS</span>
               <span className="text-xs font-mono font-extrabold text-amber-500">{breakevenRoas}x</span>

@@ -4,7 +4,7 @@ import { resolveInsightAttribution, deduplicateMetaInsights } from './metaAdsSer
 import { getShiprocketStoreScope, isShipmentInStoreScope } from './shiprocketDirectService.js';
 import { buildFulfillmentIntelligence, hasIncompleteFreightCoverage, readFulfillmentActivity, reconcileFulfillmentActivity, usesCombinedFinancialFulfillment, verifyCommerceLineOutcomes } from './fulfillmentReadService.js';
 import { resolveCanonicalDateRange } from '../utils/dateResolver.js';
-import { calculateProratedManualCost } from '../domain/manualCostsContract.js';
+import { calculateProratedManualCost, manualCostFromRow, manualCostProfitAmount } from '../domain/manualCostsContract.js';
 import { 
   getTenantFinancialConfig, 
   resolveCanonicalPaymentMode, 
@@ -293,7 +293,8 @@ export async function buildReconciliationReport({
           const rate = slab > 1 ? slab / 100 : slab;
           const key = JSON.stringify([line.product_id, rate]);
           const group = deliveredTaxGroups.get(key) ?? { rate, grossPaise: 0 };
-          group.grossPaise += Math.round(gmv * 100);
+          const refund = Math.min(gmv, Math.max(0, Number(line.refunded_amount) || 0));
+          group.grossPaise += Math.round((gmv - refund) * 100);
           deliveredTaxGroups.set(key, group);
         }
       }
@@ -387,9 +388,10 @@ export async function buildReconciliationReport({
     if (mc.is_recurring) recurringCostCount++;
     else oneTimeCostCount++;
 
-    const prorated = calculateProratedManualCost(mc, cleanStart, cleanEnd);
+    const prorated = calculateProratedManualCost(manualCostFromRow(mc), cleanStart, cleanEnd);
 
-    totalProratedBaseOverhead += (prorated.baseAmount || 0);
+    // Same amount the P&L deducts: before GST, plus any GST that cannot be claimed.
+    totalProratedBaseOverhead += manualCostProfitAmount(prorated);
     totalProratedManualItc += (prorated.eligibleItc || 0);
 
     if (mc.itc_eligible && (!mc.evidence_url || !String(mc.evidence_url).trim())) {
@@ -411,7 +413,8 @@ export async function buildReconciliationReport({
   const estimatedCheckoutGst = estimateInputGst(commerceAvailable ? totalCommercialGmv : null,
     financialConfig.magicCheckoutFeeRate, financialConfig.defaultPgTaxRate);
   const sourceSupportedCourierGst = freightIncomplete || missingCourierGst ? null : Number(scopedCourierGst.toFixed(2));
-  const credits = [sourceSupportedCourierGst, totalProratedManualItc, estimatedAdGst, estimatedPgGst, estimatedCheckoutGst];
+  // Meta GST is shown on its own: there is no verified invoice to claim it, and the P&L keeps it as a cost.
+  const credits = [sourceSupportedCourierGst, totalProratedManualItc, estimatedPgGst, estimatedCheckoutGst];
   const provisionalManagementItc = credits.every(Number.isFinite)
     ? Number(credits.reduce((total, value) => total + value, 0).toFixed(2)) : null;
 

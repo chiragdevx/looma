@@ -36,6 +36,7 @@ import {
   ChevronDown,
   ChevronsUpDown
 } from 'lucide-react';
+import { THRESHOLD_NOTES } from '../../utils/adEconomics';
 import InfoTooltip from '../InfoTooltip';
 import { api } from '../../utils/api';
 import AdFormatBadge from './AdFormatBadge';
@@ -80,7 +81,7 @@ export default function ScalingMatrix({
           adName: targetAd.adName || previewItem.adName || '',
           sku: previewItem.driverSku || '',
           productName: previewItem.driverProductName || '',
-          productPrice: previewItem.aov || 999,
+          productPrice: previewItem.aov ?? '',
           productImage: previewItem.driverProductImage || ''
         });
 
@@ -329,7 +330,7 @@ export default function ScalingMatrix({
                   {tier === 'PROFITABLE' && '🔥 Profitable'}
                   {tier === 'AVERAGE' && '⚡ Average'}
                   {tier === 'LOSS_MAKING' && '🛑 Loss Making'}
-                  {tier === 'INCOMPLETE' && '⏳ In-Flight'}
+                  {tier === 'INCOMPLETE' && '⏳ Not Rated'}
                 </span>
               </div>
 
@@ -342,16 +343,16 @@ export default function ScalingMatrix({
           {/* Bottom Section: Insightful Metrics Grid */}
           <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] pt-0.5">
             <div>
-              <span className="text-[var(--text-muted)] text-[10px] block">Realized Net ROI</span>
+              <span className="text-[var(--text-muted)] text-[10px] block">Est. Return on Ad Spend</span>
               <span className={`font-extrabold font-mono text-sm ${d.roi >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                 {d.roi !== null && d.roi !== undefined ? `${d.roi > 0 ? '+' : ''}${d.roi}%` : '—'}
               </span>
             </div>
 
             <div>
-              <span className="text-[var(--text-muted)] text-[10px] block">Realized ROAS</span>
+              <span className="text-[var(--text-muted)] text-[10px] block">Est. ROAS</span>
               <span className="font-extrabold font-mono text-sm" style={{ color: tierColor }}>
-                {d.roas}× {d.isOutlier && <span className="text-[9px] font-normal text-amber-500">(Outlier)</span>}
+                {d.roas == null ? '—' : `${d.roas}×`} {d.isOutlier && <span className="text-[9px] font-normal text-amber-500">(Outlier)</span>}
               </span>
             </div>
 
@@ -365,7 +366,7 @@ export default function ScalingMatrix({
             <div>
               <span className="text-[var(--text-muted)] text-[10px] block">Orders & GMV</span>
               <span className="font-bold font-mono text-[var(--text-primary)]">
-                {d.purchases || 0} orders <span className="text-[var(--text-muted)] font-normal text-[10px]">(₹{Math.round(d.estimatedGmv || 0).toLocaleString('en-IN')})</span>
+                {d.purchases || 0} orders <span className="text-[var(--text-muted)] font-normal text-[10px]">({d.estimatedGmv == null ? '—' : `₹${Math.round(d.estimatedGmv).toLocaleString('en-IN')}`})</span>
               </span>
             </div>
 
@@ -381,7 +382,7 @@ export default function ScalingMatrix({
 
           {/* Footnote */}
           <div className="pt-2 border-t border-[var(--border)] text-[9px] text-[var(--text-muted)] flex items-center justify-between font-mono">
-            <span>Breakeven: {d.breakEvenRoas || 1.85}× • Target: {d.targetRoas || 2.65}×</span>
+            <span>Breakeven: {d.breakEvenRoas == null ? THRESHOLD_NOTES[d.thresholdStatus] ?? '—' : `${d.breakEvenRoas}×`} • Target: {d.targetRoas == null ? '—' : `${d.targetRoas}×`}</span>
             <span className="text-purple-600 dark:text-purple-400 font-bold">Click dot to preview 👁️</span>
           </div>
         </div>
@@ -444,9 +445,9 @@ export default function ScalingMatrix({
                       ? 'bg-[var(--surface)] text-[var(--text-primary)] shadow-2xs border border-[var(--border)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
-                  title="Realized Net ROI % derived from mature break-even unit economics"
+                  title="Estimated profit after ads as a % of ad spend, from the projected P&L break-even"
                 >
-                  Realized Net ROI (%)
+                  Est. Return on Ad Spend (%)
                 </button>
                 <button
                   onClick={() => setXAxisMetric('spend')}
@@ -534,7 +535,7 @@ export default function ScalingMatrix({
                     <XAxis 
                       type="number" 
                       dataKey="roi" 
-                      name="Net Profit Margin / ROI" 
+                      name="Est. Return on Ad Spend"
                       domain={[-100, 150]}
                       tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
                       stroke="var(--border)"
@@ -621,7 +622,7 @@ export default function ScalingMatrix({
           {/* X-Axis Plain-English Footer */}
           <div className="flex items-center justify-center gap-2 pt-1.5 border-t border-[var(--border)]/40 text-xs">
             <span className="font-bold text-[var(--text-primary)]">
-              {xAxisMetric === 'roi' ? 'Net Profit Margin / ROI (%)' : 'Ad Spend (₹)'}
+              {xAxisMetric === 'roi' ? 'Est. Return on Ad Spend (%)' : 'Ad Spend (₹)'}
             </span>
             <span className="text-[11px] font-medium text-[var(--text-muted)]">
               {xAxisMetric === 'roi'
@@ -959,7 +960,7 @@ export default function ScalingMatrix({
                           {tier === 'PROFITABLE' && '🔥 Profitable'}
                           {tier === 'AVERAGE' && '⚡ Average'}
                           {tier === 'LOSS_MAKING' && '🛑 Loss Making'}
-                          {tier === 'INCOMPLETE' && '⏳ In-Flight'}
+                          {tier === 'INCOMPLETE' && '⏳ Not Rated'}
                         </span>
                       </td>
 
@@ -975,12 +976,12 @@ export default function ScalingMatrix({
 
                       {/* GMV */}
                       <td className="py-2.5 px-2 text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap">
-                        ₹{Math.round(d.estimatedGmv || 0).toLocaleString('en-IN')}
+                        {d.estimatedGmv == null ? '—' : `₹${Math.round(d.estimatedGmv).toLocaleString('en-IN')}`}
                       </td>
 
                       {/* ROAS */}
                       <td className="py-2.5 px-2 text-right font-extrabold tabular-nums whitespace-nowrap" style={{ color: tierColor }}>
-                        {d.roas}×
+                        {d.roas == null ? '—' : `${d.roas}×`}
                       </td>
 
                       {/* Net ROI */}
@@ -1057,10 +1058,10 @@ export default function ScalingMatrix({
               <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               <span className="text-sm">🔥 Profitable Ads ({countsByTier.PROFITABLE})</span>
             </div>
-            <InfoTooltip text="High Performance Ads: Positive Net ROI and ROAS ≥ Target ROAS (2.65×). Strong profit margins; prioritize scaling budgets." />
+            <InfoTooltip text="Estimated ROAS is at or above the product's target, after product, courier and marketing costs." />
           </div>
           <p className="text-[11px] text-emerald-700 dark:text-emerald-300 leading-tight">
-            Positive Net ROI & High ROAS. Strong margins; ready for scaling.
+            At or above target ROAS. Ready for scaling.
           </p>
         </button>
 
@@ -1099,10 +1100,10 @@ export default function ScalingMatrix({
               <XCircle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
               <span className="text-sm">🛑 Loss-Making Ads ({countsByTier.LOSS_MAKING})</span>
             </div>
-            <InfoTooltip text="Bleeding Ads: Negative Net ROI and ROAS < Break-Even ROAS (1.85×). Negative contribution margin; pause spend to conserve capital." />
+            <InfoTooltip text="Estimated ROAS is below the product's break-even, or the ad spent ₹400 or more without a purchase." />
           </div>
           <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-tight">
-            Negative Net ROI & Low ROAS. Draining working capital; pause or cut.
+            Below break-even ROAS. Pause or cut.
           </p>
         </button>
       </div>
@@ -1280,14 +1281,14 @@ export default function ScalingMatrix({
                 {/* Insightful Metrics Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[var(--surface-subtle)] p-3 rounded-xl border border-[var(--border)]">
                   <div>
-                    <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase block">Realized Net ROI</span>
+                    <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase block">Est. Return on Ad Spend</span>
                     <span className={`text-base font-extrabold font-mono ${p.roi >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {p.roi !== null && p.roi !== undefined ? `${p.roi > 0 ? '+' : ''}${p.roi}%` : '—'}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase block">Realized ROAS</span>
-                    <span className="text-base font-extrabold font-mono" style={{ color: tierColor }}>{p.roas}×</span>
+                    <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase block">Est. ROAS</span>
+                    <span className="text-base font-extrabold font-mono" style={{ color: tierColor }}>{p.roas == null ? '—' : `${p.roas}×`}</span>
                   </div>
                   <div>
                     <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase block">Ad Spend</span>

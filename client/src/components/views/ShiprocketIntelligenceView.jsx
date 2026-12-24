@@ -97,8 +97,8 @@ export function normalizeShiprocketIntelligenceResponse(apiData) {
 
   const freightCoverage = apiData.freightCoverage || 'complete';
   const hasCompleteFreight = freightCoverage === 'complete';
-  const deliveryRate = freightCoverage === 'complete' ? Number(src.deliveryRate ?? kpis.deliveryRate ?? 0) : src.deliveryRate;
-  const rtoRate = freightCoverage === 'complete' ? Number(src.rtoRate ?? kpis.rtoRate ?? 0) : src.rtoRate;
+  const deliveryRate = src.deliveryRate ?? kpis.deliveryRate ?? null;
+  const rtoRate = src.rtoRate ?? kpis.rtoRate ?? null;
 
   const forwardFreight = src.forwardFreight ?? kpis.forwardFreight ?? null;
   const rtoFreight = src.rtoFreight ?? kpis.rtoFreight ?? null;
@@ -208,16 +208,16 @@ const DEFAULT_LOGISTICS_DATA = {
   unknown: 0,
   unknownOrders: 0,
   inTransitAndNdr: 0,
-  deliveryRate: 0,
-  rtoRate: 0,
-  forwardFreight: 0,
-  rtoFreight: 0,
-  courierGst: 0,
+  deliveryRate: null,
+  rtoRate: null,
+  forwardFreight: null,
+  rtoFreight: null,
+  courierGst: null,
   codCharges: 0,
   baseFreight: 0,
-  gst: 0,
+  gst: null,
   totalFreight: 0,
-  avgFreightPerDelivered: 0,
+  avgFreightPerDelivered: null,
   shopifyPlacedOrders: 0,
   matchedShopifyOrders: 0,
   unmatchedShopifyOrders: 0,
@@ -520,6 +520,7 @@ export default function ShiprocketIntelligenceView({
     let shipments = 0;
     let delivered = 0;
     let inTransit = 0;
+    let settled = 0;
     let totalFreightSum = 0;
 
     for (const p of sortedProductDelivery) {
@@ -527,11 +528,12 @@ export default function ShiprocketIntelligenceView({
       shipments += s;
       delivered += Number(p.delivered || 0);
       inTransit += Number(p.inTransit || 0);
+      settled += Number(p.delivered || 0) + Number(p.returned ?? p.rto ?? 0);
       const f = Number(p.freight ?? (Number(p.avgFreight || 0) * s));
       totalFreightSum += f;
     }
 
-    const deliveryRate = shipments > 0 ? Number(((delivered / shipments) * 100).toFixed(1)) : null;
+    const deliveryRate = settled > 0 ? Number(((delivered / settled) * 100).toFixed(1)) : null;
     const avgFreight = shipments > 0 ? Math.round(totalFreightSum / shipments) : 0;
 
     return {
@@ -558,8 +560,9 @@ export default function ShiprocketIntelligenceView({
     let shipments = 0;
     let delivered = 0;
     let finalRto = 0;
+    let activeRto = 0;
     let activeNdr = 0;
-    let totalFreightSum = 0;
+    let deliveredFreight = 0;
     let codShipments = 0;
 
     for (const c of list) {
@@ -568,14 +571,15 @@ export default function ShiprocketIntelligenceView({
       delivered += Number(c.delivered || 0);
       finalRto += Number(c.finalRto || 0);
       activeNdr += Number(c.activeNdr || 0);
-      const freightPerDeliv = Number(c.avgFreightPerDelivered ?? c.avgFreight ?? 0);
-      totalFreightSum += freightPerDeliv * (Number(c.delivered) || s);
+      activeRto += Number(c.activeRto || 0);
+      if (c.delivered > 0) deliveredFreight += c.avgFreightPerDelivered == null ? NaN : c.avgFreightPerDelivered * c.delivered;
       codShipments += s * (Number(c.codShare || 0) / 100);
     }
 
-    const deliveryRate = shipments > 0 ? Number(((delivered / shipments) * 100).toFixed(1)) : null;
-    const rtoRate = shipments > 0 ? Number(((finalRto / shipments) * 100).toFixed(1)) : null;
-    const avgFreight = delivered > 0 && !isNaN(totalFreightSum) ? Number((totalFreightSum / delivered).toFixed(2)) : 0;
+    const settled = delivered + activeRto + finalRto;
+    const deliveryRate = settled > 0 ? Number(((delivered / settled) * 100).toFixed(1)) : null;
+    const rtoRate = settled > 0 ? Number((((activeRto + finalRto) / settled) * 100).toFixed(1)) : null;
+    const avgFreight = delivered > 0 && Number.isFinite(deliveredFreight) ? Number((deliveredFreight / delivered).toFixed(2)) : null;
     const codShare = shipments > 0 ? Math.round((codShipments / shipments) * 100) : 0;
     const prepaidShare = 100 - codShare;
 

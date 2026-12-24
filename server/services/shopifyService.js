@@ -560,24 +560,29 @@ export function computeShopifyLineRefunds(ord, lineWeights = new Map()) {
   const taxExclusive = ord.taxes_included === false;
   const itemized = new Map();
   let shippingRefund = 0;
-  let transactionTotal = 0;
+  let refundedTotal = 0;
   for (const refund of refunds) {
+    let requested = 0;
     for (const item of refund.refund_line_items || []) {
       const amount = Number(item.subtotal) + (taxExclusive ? Number(item.total_tax) || 0 : 0);
       if (!Number.isFinite(amount)) continue;
       const key = String(item.line_item_id);
       itemized.set(key, (itemized.get(key) || 0) + amount);
+      requested += amount;
     }
     for (const adjustment of refund.order_adjustments || []) {
       if (adjustment.kind !== 'shipping_refund') continue;
       const amount = -(Number(adjustment.amount) || 0) - (taxExclusive ? Number(adjustment.tax_amount) || 0 : 0);
-      if (amount > 0) shippingRefund += amount;
-    }
-    for (const transaction of refund.transactions || []) {
-      if (transaction.kind === 'refund' && transaction.status === 'success') {
-        transactionTotal += Number(transaction.amount) || 0;
+      if (amount > 0) {
+        shippingRefund += amount;
+        requested += amount;
       }
     }
+    // A failed or pending refund has transactions but no successful one, so no money has gone back.
+    const payments = (refund.transactions || []).filter(transaction => transaction.kind === 'refund');
+    refundedTotal += payments.length
+      ? payments.filter(transaction => transaction.status === 'success').reduce((sum, transaction) => sum + (Number(transaction.amount) || 0), 0)
+      : requested;
   }
 
   const weightOf = line => lineWeights.get(String(line.id)) ?? (1 / lines.length);
@@ -586,15 +591,37 @@ export function computeShopifyLineRefunds(ord, lineWeights = new Map()) {
     return [key, (itemized.get(key) || 0) + shippingRefund * weightOf(line)];
   }));
   const itemizedTotal = [...lineBasis.values()].reduce((sum, value) => sum + value, 0);
-  const total = transactionTotal > 0 ? transactionTotal : itemizedTotal;
-  if (total <= 0) return result;
+  if (refundedTotal <= 0) return result;
 
-  for (const line of lines) {
-    const key = String(line.id);
-    const share = itemizedTotal > 0 ? lineBasis.get(key) / itemizedTotal : weightOf(line);
-    result.set(key, Number((total * share).toFixed(2)));
-  }
+  const shares = splitMoney(refundedTotal, lines.map(line => itemizedTotal > 0 ? lineBasis.get(String(line.id)) : weightOf(line)));
+  lines.forEach((line, index) => result.set(String(line.id), shares[index]));
   return result;
+}
+
+// Splits an amount by weight in whole paise, so the parts always add up to it.
+export function splitMoney(amount, weights) {
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const paise = Math.round(amount * 100);
+  let weightSoFar = 0;
+  let given = 0;
+  return weights.map((weight, index) => {
+    weightSoFar += total > 0 ? weight / total : 1 / weights.length;
+    const upTo = index === weights.length - 1 ? paise : Math.round(paise * weightSoFar);
+    const share = upTo - given;
+    given = upTo;
+    return share / 100;
+  });
+}
+
+// What the customer pays for a line: price less its own and order-level discounts, plus tax when prices exclude it.
+export function shopifyLineAmounts(line, taxesIncluded = true) {
+  const quantity = parseInt(line.quantity, 10) || 1;
+  const allocations = Array.isArray(line.discount_allocations) && line.discount_allocations.length ? line.discount_allocations : null;
+  const discount = allocations
+    ? allocations.reduce((sum, allocation) => sum + (Number(allocation.amount) || 0), 0) : Number(line.total_discount) || 0;
+  const tax = (line.tax_lines || []).reduce((sum, taxLine) => sum + (Number(taxLine.price) || 0), 0);
+  const net = Math.max(0, (Number(line.price) || 0) * quantity - discount);
+  return { net, tax, charged: net + (taxesIncluded === false ? tax : 0) };
 }
 
 export function resolveLineItemProduct(line, catalogProducts = []) {
@@ -779,15 +806,15 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
           trackingByLine.set(lineId, entries);
         }
       }
-      const rawMerchTotal = lines.reduce((sum, l) => {
-        const qty = parseInt(l.quantity, 10) || 1;
-        const disc = parseFloat(l.total_discount || 0) || 0;
-        return sum + (parseFloat(l.price) * qty - disc);
-      }, 0);
-      const lineWeights = new Map(lines.map(l => {
-        const net = Math.max(0, (parseFloat(l.price) * (parseInt(l.quantity, 10) || 1)) - (parseFloat(l.total_discount || 0) || 0));
-        return [String(l.id), rawMerchTotal > 0 ? net / rawMerchTotal : 1 / Math.max(1, lines.length)];
-      }));
+      const lineAmounts = lines.map(line => shopifyLineAmounts(line, ord.taxes_included));
+      const chargedTotal = lineAmounts.reduce((sum, amounts) => sum + amounts.charged, 0);
+      const taxTotal = lineAmounts.reduce((sum, amounts) => sum + amounts.tax, 0);
+      const lineWeights = new Map(lines.map((line, index) => [
+        String(line.id), chargedTotal > 0 ? lineAmounts[index].charged / chargedTotal : 1 / Math.max(1, lines.length)
+      ]));
+      const gmvShares = splitMoney(orderTotalPrice, lineAmounts.map(amounts => amounts.charged));
+      const subtotalShares = splitMoney(orderSubtotalPrice, lineAmounts.map(amounts => amounts.net));
+      const taxShares = splitMoney(orderTotalTax, lineAmounts.map(amounts => taxTotal > 0 ? amounts.tax : amounts.charged));
       const lineRefunds = computeShopifyLineRefunds(ord, lineWeights);
 
       for (const line of lines) {
@@ -809,14 +836,10 @@ export async function syncLiveShopifyOrders({ tenantId, products, creds, dateFro
         const finalProductName = matchedProd.name || line.title || finalSku;
 
         const qty = parseInt(line.quantity, 10) || 1;
-        const lineDisc = parseFloat(line.total_discount || 0) || 0;
-        const lineNetMerch = Math.max(0, (parseFloat(line.price) * qty) - lineDisc);
-        const weight = rawMerchTotal > 0 ? (lineNetMerch / rawMerchTotal) : (1 / Math.max(1, lines.length));
-
-        // Canonical Shopify Money Mapping
-        const lineGmv = lines.length === 1 ? orderTotalPrice : Number((weight * orderTotalPrice).toFixed(2));
-        const lineSubtotal = lines.length === 1 ? orderSubtotalPrice : Number((weight * orderSubtotalPrice).toFixed(2));
-        const lineTax = lines.length === 1 ? orderTotalTax : Number((weight * orderTotalTax).toFixed(2));
+        const lineIndex = lines.indexOf(line);
+        const lineGmv = gmvShares[lineIndex];
+        const lineSubtotal = subtotalShares[lineIndex];
+        const lineTax = taxShares[lineIndex];
         const orderRecordId = `SHO_${ord.id}_${line.id}`;
 
         lineItemRecords.push({

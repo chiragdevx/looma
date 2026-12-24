@@ -172,17 +172,16 @@ export function buildProviderDeliveryRates({ scopedOrders, packages }, catalog =
   };
 }
 
-export function projectScopedDelivery({ rates, codGmv, codUnits, prepaidUnits, orders }) {
+export function projectScopedDelivery({ rates, codGmv, codUnits, orders }) {
   const applyRate = (value, rate) => value === 0 ? 0 : Number.isFinite(rate) ? value * rate / 100 : null;
   const codRevenue = applyRate(codGmv, rates?.cod?.canonicalDeliveryRate);
   const codDelivered = applyRate(codUnits, rates?.cod?.canonicalDeliveryRate);
-  const prepaidDelivered = applyRate(prepaidUnits, rates?.prepaid?.canonicalDeliveryRate);
   const delivered = applyRate(orders, rates?.blended?.canonicalDeliveryRate);
   const deliveredOrders = delivered == null ? null : Math.round(delivered);
 
   return {
     codRevenue: codRevenue == null ? null : Number(codRevenue.toFixed(2)),
-    deliveredUnits: codDelivered == null || prepaidDelivered == null ? null : Number((codDelivered + prepaidDelivered).toFixed(1)),
+    codDeliveredUnits: codDelivered,
     deliveredOrders,
     rtoOrders: deliveredOrders == null ? null : Math.max(0, orders - deliveredOrders)
   };

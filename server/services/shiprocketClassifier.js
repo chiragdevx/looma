@@ -327,6 +327,13 @@ export function isEligibleDeliveryOutcome(status) {
   );
 }
 
+// A return that has been requested or is still moving; the goods are not back yet.
+function isReturnUnderway(label) {
+  const text = label.replaceAll('_', ' ');
+  return /\b(RTO|RETURN)\b/.test(text) && !/DELIVERED|RECEIVED|COMPLETE/.test(text.replace('UNDELIVERED', ''))
+    && /REQUEST|INITIAT|TRANSIT|NDR|UNDELIVERED|OFD|OUT FOR|PROCESS|PENDING|PICK/.test(text);
+}
+
 /**
  * Canonical Shiprocket Shipment Status Classifier
  * 
@@ -400,7 +407,9 @@ export function classifyShiprocketShipmentStatus(status, rawStatus, statusCode, 
     raw.includes('RTO INITIATED') ||
     st.includes('RTO INITIATED') ||
     raw.includes('RTO ACKNOWLEDGED') ||
-    st.includes('RTO ACKNOWLEDGED')
+    st.includes('RTO ACKNOWLEDGED') ||
+    isReturnUnderway(raw) ||
+    isReturnUnderway(st)
   ) {
     return CANONICAL_SHIPMENT_STATUS.ACTIVE_RTO;
   }
@@ -424,7 +433,8 @@ export function classifyShiprocketShipmentStatus(status, rawStatus, statusCode, 
     st.includes('RTO_DELIVERED') ||
     raw.includes('RETURN DELIVERED') ||
     st.includes('RETURN DELIVERED') ||
-    (raw.includes('RTO') || st.includes('RTO') || (raw.includes('RETURN') && (raw.includes('TRANSIT') || raw.includes('INITIATED') || raw.includes('OFD') || raw.includes('PROCESS'))))
+    raw.includes('RTO') ||
+    st.includes('RTO')
   ) {
     return CANONICAL_SHIPMENT_STATUS.FINAL_RTO;
   }
