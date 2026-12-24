@@ -6,7 +6,7 @@
 ---
 
 ### Last Updated
-**2026-12-23**
+**2026-12-24**
 
 ---
 
@@ -64,7 +64,7 @@
 
 ## Recently Completed Milestones
 
-1. **2026-12-23** — Added an independent Daily Profit & Loss section with date, ledger and fixed-cost controls, chart options, summary and breakdown. The endpoint allocates period totals across days and withholds profit when period evidence is unavailable. Nine focused domain and local PostgreSQL integration tests passed, including tenant isolation and invalid dates; Vite build and synthetic chart-control checks passed. Local baseline output was byte-identical with daily mode off. Earlier read-only hosted verification reconciled Projected CM3 and EBITDA; Live Actuals stayed unavailable for incomplete freight evidence.
+1. **2026-12-23** — Added an independent Daily Profit & Loss section with date, ledger and fixed-cost controls, chart options, summary and breakdown. The endpoint allocates period totals across days and withholds profit when period evidence is unavailable. Nine focused domain and local PostgreSQL integration tests passed, including tenant isolation and invalid dates; Vite build and synthetic chart-control checks passed. Local baseline output was byte-identical with daily mode off. Earlier read-only hosted verification reconciled Projected CM3 and EBITDA; Live Actuals stayed unavailable for incomplete freight evidence. Deployed 2026-12-24 to https://looma-kappa-two.vercel.app (commit `c000581`, `dpl_AbnD7tyD8mk67XziGibtRy1KExBm`); page, bundle and signed-out 401 checked, signed-in chart not checked. `looma.greenpixxel.com` serves a different build and was not updated.
 
 1. **2026-12-20** — Lorrigo reads every page: Lorrigo reports `hasMore: false` on page 1, so reading now follows `totalPages`. A read whose count differs from Lorrigo's `total` is retried once and then fails. Previously every Lorrigo report saw only the 100 newest orders: Dec 1–20 showed 20 delivered of 34. NDR Recovery now counts Lorrigo's per-order `ndr` record, resolved by the parcel's current outcome. The Sync button now re-reads the whole selected range from Shopify, Meta, Shiprocket and Lorrigo, with a 45-second limit per provider. It waits for an automatic sync already running instead of reusing that run's result. It compares the provider's total with the records read and stored, and marks a provider failed on mismatch; the tooltip lists each result. Automatic sync on page load keeps the 3-day refresh.
 
